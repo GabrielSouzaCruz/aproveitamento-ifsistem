@@ -22,6 +22,7 @@ function mascararCpf(valor) {
 /** Chamada a API de usuarios do auth. Erros viram ErroApi com a mensagem do auth quando houver. */
 async function apiAuth(caminho, opcoes = {}) {
     const init = { method: opcoes.method || 'GET' };
+    if (opcoes.signal) init.signal = opcoes.signal;
     if (opcoes.json !== undefined) {
         init.headers = { 'Content-Type': 'application/json' };
         init.body = JSON.stringify(opcoes.json);
@@ -30,6 +31,7 @@ async function apiAuth(caminho, opcoes = {}) {
     try {
         r = await IfsistemSSO.fetch((window.IFSISTEM_AUTH_URL || '') + caminho, init);
     } catch (e) {
+        if (cancelado(e)) throw e; // busca substituida ou troca de tela: nunca leva ao login
         if (e && e.message === 'Não autenticado.') { entrar(); throw new ErroApi(401, mensagemAmigavel(401)); }
         throw new ErroApi(0, 'Falha de comunicação com o servidor de login.');
     }
@@ -92,15 +94,16 @@ function modalForm({ titulo, mensagem, corpo = '', textoOk = 'Confirmar', perigo
         form.querySelector('[data-modal="cancelar"]').onclick = () => fechar(false);
         form.onsubmit = async e => {
             e.preventDefault();
+            if (ok.disabled) return; // ja enviando (Enter repetido)
             erroEl.hidden = true;
-            ok.disabled = true;
+            ocupar(ok);
             try {
                 await aoConfirmar(form);
                 fechar(true);
             } catch (ex) {
                 erroEl.textContent = ex.message || 'Não foi possível concluir.';
                 erroEl.hidden = false;
-                ok.disabled = false;
+                ocupar(ok, false);
                 ok.focus();
             }
         };
@@ -159,12 +162,12 @@ function linhaUsuario(u, eu) {
         </tr>`;
 }
 
-async function buscarUsuarios() {
+async function buscarUsuarios(signal) {
     const e = estadoUsuarios;
     const params = new URLSearchParams({ page: e.pagina, size: TAMANHO_PAGINA, sort: 'nome' });
     if (e.perfil) params.set('perfil', e.perfil);
     if (e.busca.trim()) params.set('q', e.busca.trim());
-    return apiAuth('/usuarios?' + params);
+    return apiAuth('/usuarios?' + params, { signal });
 }
 
 async function telaUsuarios() {
@@ -206,23 +209,25 @@ async function telaUsuarios() {
             </nav>
         </section>`;
 
-    let ultimo = 0; // descarta respostas antigas quando o usuario digita rapido
+    // Cada busca cancela a anterior (digitacao rapida, troca de filtro ou de pagina) e e cancelada ao sair da tela.
+    let controleBusca = null;
     async function recarregar() {
-        const meu = ++ultimo;
+        if (controleBusca) controleBusca.abort();
+        const meu = controleBusca = controleDaTela();
         let r;
         try {
-            r = await buscarUsuarios();
+            r = await buscarUsuarios(meu.signal);
         } catch (ex) {
-            if (meu === ultimo) erro(ex);
+            erro(ex); // cancelamento e ignorado
             return;
         }
-        if (meu !== ultimo) return;
+        if (meu.signal.aborted || !document.getElementById('usr-linhas')) return;
         if (r.conteudo.length === 0 && r.totalPaginas > 0 && e.pagina > 0) { e.pagina = r.totalPaginas - 1; return recarregar(); }
         e.resposta = r;
         document.getElementById('usr-contador').textContent = r.totalElementos;
-        document.getElementById('usr-linhas').innerHTML = r.conteudo.length === 0
+        preencher(document.getElementById('usr-linhas'), r.conteudo.length === 0
             ? '<tr><td colspan="4" class="vazio">Nenhum usuário encontrado.</td></tr>'
-            : r.conteudo.map(u => linhaUsuario(u, eu)).join('');
+            : r.conteudo.map(u => linhaUsuario(u, eu)).join(''));
         const nav = document.getElementById('usr-paginacao');
         nav.hidden = r.totalPaginas <= 1;
         document.getElementById('usr-pagina').textContent = `Página ${r.pagina + 1} de ${r.totalPaginas}`;
@@ -230,9 +235,28 @@ async function telaUsuarios() {
         document.getElementById('usr-prox').disabled = r.pagina >= r.totalPaginas - 1;
     }
 
-    async function aplicar(escrita, sucesso) {
-        await escrita();
-        await recarregar();
+    /** Troca so a linha do usuario pela versao devolvida pela API; false se ele nao esta na pagina. */
+    function atualizarLinha(u) {
+        const linhas = document.getElementById('usr-linhas');
+        const i = e.resposta ? e.resposta.conteudo.findIndex(x => x.id === u.id) : -1;
+        if (!linhas || i < 0) return false;
+        // Saiu do filtro de perfil ou mudou de nome (a lista e ordenada por nome): a pagina precisa ser buscada.
+        if ((e.perfil && u.perfil !== e.perfil) || u.nome !== e.resposta.conteudo[i].nome) return false;
+        e.resposta.conteudo[i] = u;
+        const botao = linhas.querySelector(`button[data-id="${CSS.escape(u.id)}"]`);
+        const tr = botao && botao.closest('tr');
+        if (!tr) return false;
+        substituir(tr, linhaUsuario(u, eu));
+        return true;
+    }
+
+    /**
+     * Escrita do modal: com a resposta da API atualiza so a linha afetada; sem resposta util (ou num usuario novo,
+     * cuja posicao na lista depende da ordenacao) busca de novo so a pagina atual. Senha nao muda a lista.
+     */
+    async function aplicar(escrita, sucesso, modo = 'linha') {
+        const r = await escrita();
+        if (modo === 'lista' || (modo === 'linha' && !(r && r.id && atualizarLinha(r)))) await recarregar();
         mostrarAviso(sucesso, true);
     }
 
@@ -289,7 +313,7 @@ function novoUsuario(aplicar) {
             await aplicar(() => apiAuth('/usuarios', { method: 'POST', json: {
                 nome: v('nome'), cpf: v('cpf'), email: v('email'), matricula: v('matricula'), senhaInicial: senha,
                 perfil: v('perfil')
-            } }), 'Usuário criado.');
+            } }), 'Usuário criado.', 'lista');
         }
     });
 }
@@ -356,7 +380,7 @@ function redefinirSenha(u, eu, aplicar) {
             const senha = form.elements.senha.value;
             validarSenha(senha);
             await aplicar(() => apiAuth('/usuarios/' + u.id + '/senha', { method: 'PUT', json: { senha } }),
-                'Senha redefinida.');
+                'Senha redefinida.', 'nada');
         }
     });
 }

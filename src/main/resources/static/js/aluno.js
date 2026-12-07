@@ -32,7 +32,8 @@ async function telaNova(editarId) {
     const edicao = !!editarId;
     titulo(edicao ? 'Editar solicitação' : 'Nova solicitação');
     app.innerHTML = '<p class="muted carregando">Carregando catálogo</p>';
-    const [cursos, atual] = await Promise.all([http('/cursos'), edicao ? api('/' + editarId) : Promise.resolve(null)]);
+    // Cursos e disciplinas vem do cache em memoria (lidos uma vez por pagina).
+    const [cursos, atual] = await Promise.all([cursosEmCache(), edicao ? api('/' + editarId) : Promise.resolve(null)]);
     if (atual && !STATUS_ANEXO_EDITAVEL.includes(atual.status))
         return navegar('#/s/' + editarId, 'Esta solicitação não pode mais ser editada.');
 
@@ -88,8 +89,10 @@ async function telaNova(editarId) {
         selDisc.innerHTML = '<option value="">Carregando…</option>';
         selDisc.disabled = true;
         if (!selCurso.value) { selDisc.innerHTML = '<option value="">Selecione o curso primeiro</option>'; return; }
+        const escolhido = selCurso.value;
         try {
-            disciplinas = await http(`/cursos/${selCurso.value}/disciplinas`);
+            disciplinas = await disciplinasEmCache(escolhido);
+            if (selCurso.value !== escolhido) return; // trocou de curso enquanto carregava
         } catch (e) {
             disciplinas = [];
             erro(e);
@@ -149,6 +152,9 @@ async function telaNova(editarId) {
         };
         const botoes = form.querySelectorAll('[type=submit]');
         botoes.forEach(b => b.disabled = true);
+        const clicado = e.submitter && e.submitter.type === 'submit' ? e.submitter : botoes[botoes.length - 1];
+        ocupar(clicado);
+        const liberar = () => { botoes.forEach(b => b.disabled = false); ocupar(clicado, false); };
         if (edicao) {
             try {
                 await api('/' + editarId, { method: 'PUT', json: dados, ctx: 'solicitacao' });
@@ -156,7 +162,7 @@ async function telaNova(editarId) {
             } catch (err) {
                 erro(err);
                 if (err.status === 409) return navegar('#/s/' + editarId);
-                botoes.forEach(b => b.disabled = false);
+                liberar();
                 return;
             }
         }
@@ -165,7 +171,7 @@ async function telaNova(editarId) {
             criada = await api('', { method: 'POST', json: dados, ctx: 'solicitacao' });
         } catch (err) {
             erro(err);
-            botoes.forEach(b => b.disabled = false);
+            liberar();
             return;
         }
         // A partir daqui o rascunho ja existe: falhas levam ao detalhe, onde o aluno conclui o que faltou.

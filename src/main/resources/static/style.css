@@ -339,8 +339,12 @@ td.celula-acoes { text-align: right; }
 /* Acao destrutiva (Excluir, Remover, Desvincular): texto vermelho, sem contorno */
 .btn-excluir { background: none; border-color: transparent; color: var(--erro); }
 .btn-excluir:hover, .btn-excluir:focus-visible { background: var(--erro-fundo); color: #B91C1C; }
-.link-seta { font-family: var(--fonte-titulo); font-weight: 600; font-size: var(--t-peq); text-decoration: none; }
-.link-seta:hover { text-decoration: underline; }
+/* Acao em andamento: botao desabilitado com spinner ao lado do texto */
+.btn.ocupado::after {
+    content: ""; flex: none; width: 14px; height: 14px;
+    border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: gira .8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) { .btn.ocupado::after { animation-duration: 3s; } }
 
 .acoes { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: var(--esp-campo); }
 .acoes-linha { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; }
@@ -496,7 +500,7 @@ details.cursada summary { display: flex; align-items: center; min-height: 40px; 
     input, select, textarea { font-size: 16px; }
     .acoes .btn { width: 100%; }
     .acoes-anexo .btn { width: 100%; }
-    .link-seta, .voltar { min-height: 44px; }
+    .voltar { min-height: 44px; }
     .voltar-portal { min-height: 44px; }
     .sair-conta { min-height: 44px; }
 

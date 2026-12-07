@@ -91,6 +91,41 @@ let pollingParecer = null;
 const RECOMENDACAO_TOM = { SUGERE_DEFERIR: 'deferir', SUGERE_INDEFERIR: 'indeferir', INCONCLUSIVO: 'inconclusivo' };
 let pollingAnexos = null;
 
+/** Cancela as leituras (GET) da tela anterior quando a tela muda; escritas nunca sao canceladas. */
+let controleTela = new AbortController();
+
+/** Controlador que tambem e cancelado quando a tela muda (ex.: busca de um filtro, que cancela a anterior). */
+function controleDaTela() {
+    const c = new AbortController();
+    controleTela.signal.addEventListener('abort', () => c.abort(), { once: true });
+    return c;
+}
+
+/** Cancelamento por AbortController: nao e erro para o usuario e nunca leva ao login. */
+function cancelado(e) {
+    return !!e && e.name === 'AbortError';
+}
+
+// ---------- Cache em memoria (vale enquanto a pagina estiver aberta) ----------
+
+/* Cursos e disciplinas mudam pouco: lidos uma vez e reaproveitados entre as telas. A tela que os altera
+ * (js/secretaria.js) atualiza o cache com a resposta da API. As cargas nao sao canceladas na troca de tela,
+ * porque outra tela pode estar esperando a mesma promessa. */
+const cache = { cursos: null, disciplinas: new Map() };
+
+function cursosEmCache() {
+    if (!cache.cursos)
+        cache.cursos = http('/cursos', { signal: null }).catch(e => { cache.cursos = null; throw e; });
+    return cache.cursos;
+}
+
+function disciplinasEmCache(cursoId) {
+    if (!cache.disciplinas.has(cursoId))
+        cache.disciplinas.set(cursoId, http(`/cursos/${cursoId}/disciplinas`, { signal: null })
+            .catch(e => { cache.disciplinas.delete(cursoId); throw e; }));
+    return cache.disciplinas.get(cursoId);
+}
+
 // ---------- Sessao ----------
 
 /** Usuario do token (id, cpf, nome, perfil) com os rotulos do perfil; null sem sessao. */
@@ -105,12 +140,6 @@ function usuarioAtual() {
 /** Logout do auth (revoga o refresh token, encerra a sessao de la e volta para a raiz). */
 function sair() {
     return IfsistemSSO.logout();
-}
-
-/** Troca de hash dispara o roteamento; se o hash ja for o mesmo, roteia direto. */
-function irPara(hash) {
-    if (location.hash === hash) rotear();
-    else location.hash = hash;
 }
 
 // ---------- HTTP ----------
@@ -149,20 +178,33 @@ function mensagemAmigavel(status, ctx) {
     }
 }
 
-/** Chamada autenticada a qualquer endpoint; 401 devolve ao login. */
+const MSG_SEM_CONEXAO = 'Sem conexão, tente novamente.';
+
+/**
+ * Chamada autenticada a qualquer endpoint. So um 401 de verdade (ou a falta de sessao) leva ao login;
+ * um cancelamento (AbortError) e repassado como esta e uma falha de rede vira "Sem conexao".
+ * GETs usam o sinal da tela atual (cancelados ao trocar de tela); `signal` nas opcoes substitui (null = nunca).
+ */
 async function http(caminho, opcoes = {}) {
+    const metodo = opcoes.method || 'GET';
     const headers = Object.assign({}, opcoes.headers || {});
     let corpo = opcoes.body;
     if (opcoes.json !== undefined) {
         headers['Content-Type'] = 'application/json';
         corpo = JSON.stringify(opcoes.json);
     }
+    const signal = 'signal' in opcoes ? (opcoes.signal || undefined)
+        : (metodo === 'GET' ? controleTela.signal : undefined);
     let resp;
     try {
-        resp = await IfsistemSSO.fetch(caminho, { method: opcoes.method || 'GET', headers, body: corpo });
-    } catch (e) { // sem sessao ou renovacao recusada
-        entrar();
-        throw new ErroApi(401, mensagemAmigavel(401));
+        resp = await IfsistemSSO.fetch(caminho, { method: metodo, headers, body: corpo, signal });
+    } catch (e) {
+        if (cancelado(e)) throw e;
+        if (e && e.message === 'Não autenticado.') { // sem sessao, ou renovacao recusada pelo auth
+            entrar();
+            throw new ErroApi(401, mensagemAmigavel(401));
+        }
+        throw new ErroApi(0, MSG_SEM_CONEXAO);
     }
     if (!resp.ok) {
         if (resp.status === 401) { entrar(); throw new ErroApi(401, mensagemAmigavel(401)); }
@@ -182,6 +224,35 @@ const api = (caminho, opcoes) => http(API + caminho, opcoes);
 function esc(valor) {
     return String(valor ?? '').replace(/[&<>"']/g, c =>
         ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+/** HTML montado num DocumentFragment (via <template>), para inserir de uma vez so. */
+function fragmento(html) {
+    const t = document.createElement('template');
+    t.innerHTML = html;
+    return t.content;
+}
+
+/** Troca o conteudo de `el` de uma vez (um so reflow). */
+function preencher(el, html) {
+    el.replaceChildren(fragmento(html));
+}
+
+/** Troca o proprio elemento (ex.: um card) pelo HTML novo e devolve o elemento novo. */
+function substituir(el, html) {
+    const novo = fragmento(html);
+    const primeiro = novo.firstElementChild;
+    el.replaceWith(novo);
+    return primeiro;
+}
+
+/** Botao ocupado durante a acao: desabilitado (evita clique duplo) e com spinner. */
+function ocupar(botao, ocupado = true) {
+    if (!botao) return;
+    botao.disabled = ocupado;
+    botao.classList.toggle('ocupado', ocupado);
+    if (ocupado) botao.setAttribute('aria-busy', 'true');
+    else botao.removeAttribute('aria-busy');
 }
 
 function data(iso) {
@@ -239,30 +310,48 @@ function esconderAviso() {
 }
 
 function erro(e) {
+    if (cancelado(e)) return; // troca de tela ou de filtro: nada a avisar
     mostrarAviso(e instanceof ErroApi ? e.message : 'Falha de comunicação com o servidor.');
 }
 
 // ---------- Moldura (menu lateral e barra do topo) ----------
 
+/** Usuario (id e perfil) cuja moldura ja foi desenhada: o menu e desenhado uma vez so. */
+let molduraDe = null;
+
 function montarMoldura(u, chaveRota) {
     document.body.classList.toggle('sem-sessao', !u);
-    if (!u) return;
-    document.getElementById('usuario-nome').textContent = u.nome;
-    document.getElementById('usuario-papel').textContent = u.chip;
-    document.getElementById('usuario-iniciais').textContent = iniciais(u.nome);
-    document.getElementById('hoje').textContent = new Date().toLocaleDateString('pt-BR',
-        { day: 'numeric', month: 'long', year: 'numeric' }) + ' • ' +
-        new Date().toLocaleDateString('pt-BR', { weekday: 'long' });
+    if (!u) { molduraDe = null; return; }
+    const dono = u.id + '|' + u.perfil;
+    if (molduraDe !== dono) {
+        molduraDe = dono;
+        document.getElementById('usuario-nome').textContent = u.nome;
+        document.getElementById('usuario-papel').textContent = u.chip;
+        document.getElementById('usuario-iniciais').textContent = iniciais(u.nome);
+        document.getElementById('hoje').textContent = new Date().toLocaleDateString('pt-BR',
+            { day: 'numeric', month: 'long', year: 'numeric' }) + ' • ' +
+            new Date().toLocaleDateString('pt-BR', { weekday: 'long' });
 
-    const secoes = MENUS[u.perfil] || MENUS.ALUNO;
-    document.getElementById('menus').innerHTML = secoes.map(secao => `<div class="menu-secao">
-            <p class="area">${esc(secao.titulo)}</p>
-            <nav class="menu" aria-label="${esc(secao.titulo)}">${secao.itens.map(i => {
-                const ativo = i.chave === chaveRota;
-                const href = typeof i.href === 'function' ? i.href() : i.href;
-                return `<a href="${esc(href)}" class="${ativo ? 'ativo' : ''}"${ativo ? ' aria-current="page"' : ''}>${i.icone}<span>${esc(i.rotulo)}</span></a>`;
-            }).join('')}</nav>
-        </div>`).join('');
+        const secoes = MENUS[u.perfil] || MENUS.ALUNO;
+        preencher(document.getElementById('menus'), secoes.map(secao => `<div class="menu-secao">
+                <p class="area">${esc(secao.titulo)}</p>
+                <nav class="menu" aria-label="${esc(secao.titulo)}">${secao.itens.map(i => {
+                    const href = typeof i.href === 'function' ? i.href() : i.href;
+                    return `<a href="${esc(href)}" data-chave="${esc(i.chave)}">${i.icone}<span>${esc(i.rotulo)}</span></a>`;
+                }).join('')}</nav>
+            </div>`).join(''));
+    }
+    marcarMenuAtivo(chaveRota);
+}
+
+/** So troca o item ativo do menu (sem redesenhar). */
+function marcarMenuAtivo(chaveRota) {
+    document.querySelectorAll('#menus .menu a').forEach(a => {
+        const ativo = a.dataset.chave === chaveRota;
+        a.classList.toggle('ativo', ativo);
+        if (ativo) a.setAttribute('aria-current', 'page');
+        else a.removeAttribute('aria-current');
+    });
 }
 
 function titulo(texto) {
@@ -303,6 +392,9 @@ const ROTAS = [
 async function rotear() {
     clearTimeout(pollingParecer);
     clearTimeout(pollingAnexos);
+    // Leituras da tela anterior que ainda estejam no ar sao canceladas (e ignoradas: nunca levam ao login).
+    controleTela.abort();
+    controleTela = new AbortController();
     const u = usuarioAtual();
     if (!u) { montarMoldura(null); return entrar(); }
     const hash = location.hash.replace(/^#/, '') || '/';
@@ -329,6 +421,7 @@ async function rotear() {
         else await telaLista();
         if (avisoDaTela) mostrarAviso(avisoDaTela);
     } catch (e) {
+        if (cancelado(e)) return; // o usuario ja foi para outra tela
         if (rota && rota.chave === 'detalhe') navegar('#/', e instanceof ErroApi ? e.message : 'Falha de comunicação com o servidor.');
         else erro(e);
     }
@@ -375,8 +468,53 @@ const SUBTITULO_CARTAO = {
     PROFESSOR: 'Analise e decida as solicitações dos seus cursos.'
 };
 
+const LINHA_VAZIA_FILA = '<tr><td colspan="4" class="vazio">Nenhuma solicitação encontrada.</td></tr>';
+
 /** Filtros escolhidos na fila; lembrados enquanto a pagina estiver aberta. */
 const filtrosLista = { status: FILTRO_ACAO, cursoId: '' };
+
+/** Query string da fila para os filtros atuais ("Aguardando minha acao" e filtrado aqui, nao na API). */
+function consultaFila(comFiltros) {
+    const params = new URLSearchParams();
+    if (comFiltros && filtrosLista.status && filtrosLista.status !== FILTRO_ACAO) params.set('status', filtrosLista.status);
+    if (comFiltros && filtrosLista.cursoId) params.set('cursoId', filtrosLista.cursoId);
+    return params.toString() ? '?' + params : '';
+}
+
+async function buscarFila(consulta, signal) {
+    const todas = await api(consulta, signal ? { signal } : {});
+    return todas.sort((a, b) => (b.atualizadoEm || '').localeCompare(a.atualizadoEm || ''));
+}
+
+function saudacaoFila(aguardando) {
+    return aguardando === 0
+        ? 'Nenhuma solicitação aguarda ação sua agora.'
+        : `Você tem ${aguardando} ${aguardando === 1 ? 'solicitação que aguarda' : 'solicitações que aguardam'} ação sua.`;
+}
+
+/** O que aparece na tabela, conforme o filtro de status. */
+function visiveisNaFila(f) {
+    return f.comFiltros && filtrosLista.status === FILTRO_ACAO ? f.todas.filter(s => aguardaAcao(f.u, s)) : f.todas;
+}
+
+/** Saudacao, numeros e contador, calculados da lista em memoria (sem nova chamada). */
+function atualizarResumoFila(f) {
+    const aguardando = f.todas.filter(s => aguardaAcao(f.u, s)).length;
+    const concluidas = f.todas.filter(s => STATUS_FINAIS.includes(s.status)).length;
+    app.querySelector('.hero-sub').textContent = `Olá, ${f.u.primeiroNome}. ${saudacaoFila(aguardando)}`;
+    preencher(document.getElementById('fila-numeros'), `
+            <div class="numero"><span>${esc(f.txt.numero)}</span><strong>${f.todas.length}</strong></div>
+            <div class="numero ${aguardando ? 'alerta' : ''}"><span>Aguardando sua ação</span><strong>${aguardando}</strong></div>
+            <div class="numero realce"><span>Concluídas</span><strong>${concluidas}</strong></div>`);
+    document.getElementById('fila-contador').textContent = visiveisNaFila(f).length;
+}
+
+function desenharFila(f) {
+    const lista = visiveisNaFila(f);
+    preencher(document.getElementById('fila-linhas'),
+        lista.length ? lista.map(s => linhaSolicitacao(f.u, s)).join('') : LINHA_VAZIA_FILA);
+    atualizarResumoFila(f);
+}
 
 async function telaLista() {
     const u = usuarioAtual();
@@ -385,35 +523,23 @@ async function telaLista() {
     titulo(txt.titulo);
     app.innerHTML = '<p class="muted carregando">Carregando solicitações</p>';
 
-    const params = new URLSearchParams();
-    if (comFiltros && filtrosLista.status && filtrosLista.status !== FILTRO_ACAO) params.set('status', filtrosLista.status);
-    if (comFiltros && filtrosLista.cursoId) params.set('cursoId', filtrosLista.cursoId);
+    // Fila e cursos em paralelo; os cursos vem do cache (trocar o filtro nao pede /cursos de novo).
+    const consulta = consultaFila(comFiltros);
     const [todas, cursos] = await Promise.all([
-        api(params.toString() ? '?' + params : ''),
-        comFiltros ? http('/cursos') : Promise.resolve([])
+        buscarFila(consulta),
+        comFiltros ? cursosEmCache() : Promise.resolve([])
     ]);
-    todas.sort((a, b) => (b.atualizadoEm || '').localeCompare(a.atualizadoEm || ''));
-    const aguardando = todas.filter(s => aguardaAcao(u, s)).length;
-    const concluidas = todas.filter(s => STATUS_FINAIS.includes(s.status)).length;
-    const lista = comFiltros && filtrosLista.status === FILTRO_ACAO
-        ? todas.filter(s => aguardaAcao(u, s)) : todas;
-    const saudacao = aguardando === 0
-        ? 'Nenhuma solicitação aguarda ação sua agora.'
-        : `Você tem ${aguardando} ${aguardando === 1 ? 'solicitação que aguarda' : 'solicitações que aguardam'} ação sua.`;
+    const f = { u, txt, comFiltros, todas, consulta };
 
     app.innerHTML = `
-        ${hero(txt.titulo, `Olá, ${u.primeiroNome}. ${saudacao}`)}
+        ${hero(txt.titulo, `Olá, ${u.primeiroNome}. ${saudacaoFila(0)}`)}
 
-        <section class="numeros">
-            <div class="numero"><span>${esc(txt.numero)}</span><strong>${todas.length}</strong></div>
-            <div class="numero ${aguardando ? 'alerta' : ''}"><span>Aguardando sua ação</span><strong>${aguardando}</strong></div>
-            <div class="numero realce"><span>Concluídas</span><strong>${concluidas}</strong></div>
-        </section>
+        <section class="numeros" id="fila-numeros"></section>
 
         <section class="card">
             <div class="card-cab">
                 <div>
-                    <h2>${esc(txt.cartao)} <span class="contador">${lista.length}</span></h2>
+                    <h2>${esc(txt.cartao)} <span class="contador" id="fila-contador">0</span></h2>
                     <p class="card-sub">${esc(SUBTITULO_CARTAO[u.perfil] || SUBTITULO_CARTAO.ALUNO)}</p>
                 </div>
                 ${u.perfil === 'ALUNO' ? `<a class="btn" href="#/nova">${ICONES.mais} Nova solicitação</a>` : ''}
@@ -435,30 +561,58 @@ async function telaLista() {
             <div class="tabela-wrap">
                 <table class="responsiva">
                     <thead><tr><th>Disciplina destino</th><th>Status</th><th>Atualizada em</th><th><span hidden>Ações</span></th></tr></thead>
-                    <tbody>
-                        ${lista.length === 0 ? '<tr><td colspan="4" class="vazio">Nenhuma solicitação encontrada.</td></tr>' : ''}
-                        ${lista.map(s => linhaSolicitacao(u, s)).join('')}
-                    </tbody>
+                    <tbody id="fila-linhas"></tbody>
                 </table>
             </div>
         </section>`;
+    desenharFila(f);
 
     if (comFiltros) {
         const fs = document.getElementById('filtro-status'), fc = document.getElementById('filtro-curso');
         fs.value = filtrosLista.status;
         fc.value = filtrosLista.cursoId;
-        fs.onchange = () => { filtrosLista.status = fs.value; rotear(); };
-        fc.onchange = () => { filtrosLista.cursoId = fc.value; rotear(); };
+        fs.onchange = () => { filtrosLista.status = fs.value; recarregarFila(f); };
+        fc.onchange = () => { filtrosLista.cursoId = fc.value; recarregarFila(f); };
     }
-    app.querySelectorAll('tr.clicavel').forEach(tr => {
-        const abrir = () => { location.hash = '#/s/' + tr.dataset.id; };
-        tr.onclick = abrir;
-        tr.onkeydown = e => { if (e.key === 'Enter' && e.target === tr) abrir(); };
-    });
-    app.querySelectorAll('[data-rapida]').forEach(b => b.onclick = e => {
-        e.stopPropagation();
-        acaoRapida(b.closest('tr').dataset.id, b.dataset.rapida, b);
-    });
+    // Delegacao: um so ouvinte para as linhas, que sao redesenhadas sem religar eventos.
+    const tbody = document.getElementById('fila-linhas');
+    const abrir = tr => { location.hash = '#/s/' + tr.dataset.id; };
+    tbody.onclick = e => {
+        const tr = e.target.closest('tr.clicavel');
+        if (!tr) return;
+        const rapida = e.target.closest('[data-rapida]');
+        if (rapida) acaoRapida(f, tr.dataset.id, rapida.dataset.rapida, rapida);
+        else abrir(tr);
+    };
+    tbody.onkeydown = e => {
+        const tr = e.target.closest('tr.clicavel');
+        if (tr && e.key === 'Enter' && e.target === tr) abrir(tr);
+    };
+}
+
+let controleFila = null;
+
+/** Troca de filtro: so a lista e buscada de novo (cancelando a busca anterior); o resto da tela fica. */
+async function recarregarFila(f) {
+    const consulta = consultaFila(f.comFiltros);
+    if (consulta === f.consulta) { desenharFila(f); return; } // so mudou o filtro local
+    if (controleFila) controleFila.abort();
+    const meu = controleFila = controleDaTela();
+    const tbody = document.getElementById('fila-linhas');
+    tbody.setAttribute('aria-busy', 'true');
+    let todas;
+    try {
+        todas = await buscarFila(consulta, meu.signal);
+    } catch (e) {
+        erro(e);
+        return;
+    } finally {
+        if (controleFila === meu) tbody.removeAttribute('aria-busy');
+    }
+    if (meu.signal.aborted || !tbody.isConnected) return;
+    f.todas = todas;
+    f.consulta = consulta;
+    desenharFila(f);
 }
 
 function linhaSolicitacao(u, s) {
@@ -479,6 +633,34 @@ function linhaSolicitacao(u, s) {
         </tr>`;
 }
 
+/** So os campos da linha da fila (o detalhe traz mais coisas, como podeDecidir). */
+function resumoFila(s) {
+    return { id: s.id, alunoId: s.alunoId, curso: s.curso, disciplinaDestino: s.disciplinaDestino, status: s.status,
+        atualizadoEm: s.atualizadoEm, solicitacaoOrigemId: s.solicitacaoOrigemId || null };
+}
+
+/**
+ * Atualiza so a linha da solicitacao `s` (ou remove a de `idRemovido`) e os numeros. A atualizada vai para o topo,
+ * como na ordem da API; com filtro de status, quem saiu do status filtrado sai da lista (como numa nova busca).
+ */
+function atualizarNaFila(f, s, idRemovido) {
+    const tbody = document.getElementById('fila-linhas');
+    if (!tbody) return; // saiu da tela
+    const id = s ? s.id : idRemovido;
+    f.todas = f.todas.filter(x => x.id !== id);
+    const statusFiltrado = f.comFiltros && filtrosLista.status && filtrosLista.status !== FILTRO_ACAO ? filtrosLista.status : null;
+    if (s && (!statusFiltrado || s.status === statusFiltrado)) f.todas.unshift(resumoFila(s));
+    const antiga = tbody.querySelector(`tr[data-id="${CSS.escape(id)}"]`);
+    if (antiga) antiga.remove();
+    if (s && visiveisNaFila(f).some(x => x.id === id)) {
+        const vazia = tbody.querySelector('td.vazio');
+        if (vazia) vazia.closest('tr').remove();
+        tbody.prepend(fragmento(linhaSolicitacao(f.u, f.todas[0])));
+    }
+    if (!tbody.querySelector('tr.clicavel')) preencher(tbody, LINHA_VAZIA_FILA);
+    atualizarResumoFila(f);
+}
+
 /** Modal de observacao da acao; null = cancelou, '' = sem observacao (so nas opcionais). */
 async function pedirObservacao(acao) {
     const cfg = {
@@ -492,46 +674,89 @@ async function pedirObservacao(acao) {
     return modalTexto({ ...cfg, placeholder: 'Registrada no histórico junto com a ação', maxLength: 2000 });
 }
 
-async function acaoRapida(id, acao, botao) {
+/** Conferir/devolver direto na fila: atualiza so a linha e os numeros com a resposta da API. */
+async function acaoRapida(f, id, acao, botao) {
     let observacao = null;
     if (acao === 'devolver-pendencia') {
         observacao = await pedirObservacao(acao);
         if (observacao === null) return;
     }
-    botao.disabled = true;
+    const botoes = [...botao.closest('tr').querySelectorAll('[data-rapida]')];
+    botoes.forEach(b => b.disabled = true);
+    ocupar(botao);
+    const liberar = () => { botoes.forEach(b => b.disabled = false); ocupar(botao, false); };
     try {
         const r = await api(`/${id}/${acao}`, { method: 'POST', json: observacao ? { observacao } : {}, acao: true });
-        await telaLista();
+        atualizarNaFila(f, r);
         mostrarAviso(`Solicitação atualizada. Novo status: ${STATUS_ROTULO[r.status] || r.status}.`, true);
     } catch (e) {
         erro(e);
-        if (e.status === 409 || e.status === 404) await telaLista().catch(() => {});
-        else botao.disabled = false;
+        if (e.status === 404) return atualizarNaFila(f, null, id);
+        if (e.status !== 409) return liberar();
+        // Outra pessoa mexeu antes: busca so esta solicitacao e atualiza a linha.
+        try {
+            atualizarNaFila(f, await api('/' + id));
+        } catch (e2) {
+            if (e2.status === 404) atualizarNaFila(f, null, id);
+            else if (!cancelado(e2)) liberar();
+        }
     }
 }
 
 // ---------- Detalhe ----------
+
+/** O que o usuario pode fazer no detalhe; recalculado quando o status muda. */
+function permissoesDetalhe(u, s) {
+    const editavel = u.perfil === 'ALUNO' && STATUS_ANEXO_EDITAVEL.includes(s.status);
+    return {
+        // Professor so decide nas solicitacoes dos cursos que coordena (podeDecidir vem do backend).
+        acoes: u.perfil === 'PROFESSOR' && !s.podeDecidir ? [] : acoesDisponiveis(u.perfil, s.status),
+        podeEditar: editavel,
+        veParecer: u.perfil !== 'ALUNO',
+        // SERVIDOR e professor veem o motivo da verificacao; reverificar: SERVIDOR ou professor coordenador.
+        anexos: { podeAnexar: editavel, veMotivo: u.perfil !== 'ALUNO',
+            podeReverificar: u.perfil === 'SERVIDOR' || (u.perfil === 'PROFESSOR' && s.podeDecidir) }
+    };
+}
 
 async function telaDetalhe(id) {
     const u = usuarioAtual();
     titulo('Solicitação de aproveitamento');
     app.innerHTML = '<p class="muted carregando">Carregando solicitação</p>';
     const [s, historico] = await Promise.all([api('/' + id), api('/' + id + '/historico')]);
-    // Professor so decide nas solicitacoes dos cursos que coordena (podeDecidir vem do backend).
-    const acoes = u.perfil === 'PROFESSOR' && !s.podeDecidir ? [] : acoesDisponiveis(u.perfil, s.status);
-    const podeEditar = u.perfil === 'ALUNO' && STATUS_ANEXO_EDITAVEL.includes(s.status);
-    const podeAnexar = u.perfil === 'ALUNO' && STATUS_ANEXO_EDITAVEL.includes(s.status);
-    const veParecer = u.perfil !== 'ALUNO';
-    // SERVIDOR e professor veem o motivo da verificacao; reverificar: SERVIDOR ou professor coordenador.
-    const ctxAnexos = { podeAnexar, veMotivo: u.perfil !== 'ALUNO',
-        podeReverificar: u.perfil === 'SERVIDOR' || (u.perfil === 'PROFESSOR' && s.podeDecidir) };
+    const d = { id, u, s, historico };
+    const veParecer = permissoesDetalhe(u, s).veParecer;
 
     app.innerHTML = `
         ${hero('Solicitação de aproveitamento', 'Acompanhe o andamento, os documentos e o histórico desta solicitação.')}
         <a class="voltar" href="#/">${ICONES.voltar} Voltar para a lista</a>
         ${blocoOrigem(s, u)}
 
-        <section class="card">
+        ${cardPrincipal(d)}
+
+        ${veParecer ? '<section class="card destaque parecer" id="parecer"></section>' : ''}
+        ${veParecer ? blocoEmentas(s) : ''}
+
+        <div class="grade">
+            ${cardDados(d)}
+
+            ${cardHistorico(historico)}
+        </div>
+
+        ${cardAnexos(d)}`;
+
+    ligarPrincipal(d);
+    ligarAnexos(d);
+    acompanharVerificacao(d);
+    if (veParecer) carregarParecer(id);
+}
+
+/** Cabecalho com status, edicao, nova tentativa e as acoes do perfil. */
+function cardPrincipal(d) {
+    const { id, u, s } = d;
+    const p = permissoesDetalhe(u, s);
+    return `
+        <section class="card" id="det-principal">
             <div class="card-cab">
                 <div>
                     <h2>${esc(s.disciplinaDestino)}</h2>
@@ -539,24 +764,25 @@ async function telaDetalhe(id) {
                 </div>
                 ${statusBadge(s.status)}
             </div>
-            ${podeEditar ? `<div class="acoes"><a class="btn btn-sec" href="#/s/${esc(id)}/editar">Editar</a></div>` : ''}
+            ${p.podeEditar ? `<div class="acoes"><a class="btn btn-sec" href="#/s/${esc(id)}/editar">Editar</a></div>` : ''}
             ${blocoNovaTentativa(s, u)}
-            ${acoes.length ? `
+            ${p.acoes.length ? `
                 <div class="campo secao-campo">
                     <label for="obs">Observação (opcional)</label>
                     <textarea id="obs" rows="2" maxlength="2000" placeholder="Registrada no histórico junto com a ação"></textarea>
                 </div>
                 <div class="acoes">
-                    ${acoes.map(a => `<button type="button" class="btn ${a.perigo ? 'btn-perigo' : ''}" data-acao="${a.acao}">${esc(a.rotulo)}</button>`).join('')}
+                    ${p.acoes.map(a => `<button type="button" class="btn ${a.perigo ? 'btn-perigo' : ''}" data-acao="${a.acao}">${esc(a.rotulo)}</button>`).join('')}
                 </div>`
             : '<p class="muted secao-campo">Nenhuma ação disponível para o seu perfil neste status.</p>'}
-        </section>
+        </section>`;
+}
 
-        ${veParecer ? '<section class="card destaque parecer" id="parecer"></section>' : ''}
-        ${veParecer ? blocoEmentas(s) : ''}
-
-        <div class="grade">
-            <section class="card">
+function cardDados(d) {
+    const { s } = d;
+    const veParecer = permissoesDetalhe(d.u, s).veParecer;
+    return `
+            <section class="card" id="det-dados">
                 <h2>Dados da solicitação</h2>
                 <dl class="dados">
                     <dt>Aluno</dt><dd>${esc(nomeUsuario(s.alunoId))}</dd>
@@ -571,9 +797,12 @@ async function telaDetalhe(id) {
                     <p class="pequeno">Carga: <strong>${esc(s.preDiagnostico.percentualCarga ?? '—')}%</strong>
                     · Conteúdo: <strong>${esc(s.preDiagnostico.percentualConteudo ?? '—')}%</strong></p>
                     ${s.preDiagnostico.justificativa ? `<p class="pequeno muted">${esc(s.preDiagnostico.justificativa)}</p>` : ''}` : ''}
-            </section>
+            </section>`;
+}
 
-            <section class="card">
+function cardHistorico(historico) {
+    return `
+            <section class="card" id="det-historico">
                 <h2>Histórico de status</h2>
                 ${historico.length ? `
                     <ol class="linha-tempo">
@@ -584,33 +813,64 @@ async function telaDetalhe(id) {
                                 ${h.observacao ? `<div class="obs">“${esc(h.observacao)}”</div>` : ''}
                             </li>`).join('')}
                     </ol>` : '<p class="muted">Sem movimentações ainda.</p>'}
-            </section>
-        </div>
+            </section>`;
+}
 
-        <section class="card">
+function cardAnexos(d) {
+    const p = permissoesDetalhe(d.u, d.s).anexos;
+    return `
+        <section class="card" id="det-anexos">
             <div class="card-cab">
                 <div>
-                    <h2>Anexos <span class="contador">${s.anexos.length}</span></h2>
+                    <h2>Anexos <span class="contador" id="anexos-contador">${d.s.anexos.length}</span></h2>
                     <p class="card-sub">Documentos enviados e o resultado da verificação de cada um.</p>
                 </div>
             </div>
-            <div id="lista-anexos">${listaAnexos(s.anexos, ctxAnexos)}</div>
-            ${podeAnexar ? `
+            <div id="lista-anexos">${listaAnexos(d.s.anexos, p)}</div>
+            ${p.podeAnexar ? `
                 <form id="form-anexo">
                     <input type="file" id="arquivo" accept="application/pdf,.pdf" required aria-label="Arquivo PDF">
                     <button type="submit" class="btn">Enviar PDF</button>
                 </form>
                 <p class="dica">Somente PDF, até 5 MB.</p>` : ''}
         </section>`;
+}
 
-    app.querySelectorAll('[data-acao]').forEach(b => b.onclick = () => executarAcao(id, b.dataset.acao, b, s));
+/** Troca um card do detalhe (se a tela ainda estiver aberta); devolve false se ja saiu. */
+function trocarCard(idCard, html) {
+    const el = document.getElementById(idCard);
+    if (!el) return false;
+    substituir(el, html);
+    return true;
+}
+
+function ligarPrincipal(d) {
+    document.querySelectorAll('#det-principal [data-acao]').forEach(b => b.onclick = () => executarAcao(d, b.dataset.acao, b));
     const btnNova = document.getElementById('solicitar-novamente');
-    if (btnNova) btnNova.onclick = () => solicitarNovamente(id, btnNova);
-    ligarAnexos(id);
-    acompanharVerificacao(id, s.anexos, ctxAnexos);
-    const formAnexo = document.getElementById('form-anexo');
-    if (formAnexo) formAnexo.onsubmit = e => { e.preventDefault(); enviarAnexo(id, formAnexo); };
-    if (veParecer) carregarParecer(id);
+    if (btnNova) btnNova.onclick = () => solicitarNovamente(d.id, btnNova);
+}
+
+/** Depois de mudar o status: so o card principal (status e acoes) e o de anexos (anexar/remover dependem dele). */
+function redesenharPorStatus(d) {
+    if (trocarCard('det-principal', cardPrincipal(d))) ligarPrincipal(d);
+    if (trocarCard('det-anexos', cardAnexos(d))) ligarAnexos(d);
+}
+
+/** So o historico (uma chamada), depois de uma acao. */
+async function atualizarHistorico(d) {
+    d.historico = await api(`/${d.id}/historico`);
+    trocarCard('det-historico', cardHistorico(d.historico));
+}
+
+/** 409: outra pessoa mudou a solicitacao. Busca so ela e o historico e atualiza os cards (o parecer fica). */
+async function recarregarSolicitacao(d) {
+    const [s, historico] = await Promise.all([api('/' + d.id), api(`/${d.id}/historico`)]);
+    d.s = s;
+    d.historico = historico;
+    redesenharPorStatus(d);
+    trocarCard('det-dados', cardDados(d));
+    trocarCard('det-historico', cardHistorico(historico));
+    acompanharVerificacao(d);
 }
 
 /** Aviso no topo: solicitacao que nasceu de um indeferimento (motivo + link para a original). */
@@ -642,7 +902,7 @@ async function solicitarNovamente(id, botao) {
         textoOk: 'Criar rascunho'
     });
     if (!ok) return;
-    botao.disabled = true;
+    ocupar(botao);
     try {
         const nova = await api(`/${id}/nova-tentativa`, { method: 'POST', ctx: 'solicitacao' });
         navegar(`#/s/${nova.id}/editar`, 'Rascunho criado. Revise os dados, anexe o PDF e envie.', true);
@@ -650,11 +910,12 @@ async function solicitarNovamente(id, botao) {
         if (e.status === 409 && e.corpo && e.corpo.novaTentativaId)
             return navegar('#/s/' + e.corpo.novaTentativaId, 'Esta solicitação já tem uma nova tentativa.');
         erro(e);
-        botao.disabled = false;
+        ocupar(botao, false);
     }
 }
 
-async function executarAcao(id, acao, botao, solicitacao) {
+/** Acao do fluxo no detalhe: atualiza status e cards com a resposta da API e busca so o historico. */
+async function executarAcao(d, acao, botao) {
     const obs = document.getElementById('obs');
     let observacao = obs && obs.value.trim() ? obs.value.trim() : null;
     if (['devolver-pendencia', 'indeferir', 'deferir'].includes(acao)) {
@@ -662,17 +923,23 @@ async function executarAcao(id, acao, botao, solicitacao) {
         if (texto === null) return;
         observacao = texto || null;
     }
-    if (acao === 'enviar' && solicitacao.anexos.length === 0
+    if (acao === 'enviar' && d.s.anexos.length === 0
         && !(await modalConfirmar({ titulo: 'Enviar sem PDF', mensagem: 'Nenhum PDF foi anexado. Enviar a solicitação mesmo assim?', textoOk: 'Enviar' }))) return;
-    app.querySelectorAll('[data-acao]').forEach(b => b.disabled = true);
+    const rotulo = botao.textContent;
+    const botoes = [...document.querySelectorAll('#det-principal [data-acao]')];
+    botoes.forEach(b => b.disabled = true);
+    ocupar(botao);
     try {
-        const r = await api(`/${id}/${acao}`, { method: 'POST', json: observacao ? { observacao } : {}, acao: true });
-        await telaDetalhe(id);
-        mostrarAviso(`Ação "${botao.textContent}" concluída. Novo status: ${STATUS_ROTULO[r.status] || r.status}.`, true);
+        const r = await api(`/${d.id}/${acao}`, { method: 'POST', json: observacao ? { observacao } : {}, acao: true });
+        d.s.status = r.status;
+        d.s.atualizadoEm = r.atualizadoEm;
+        redesenharPorStatus(d);
+        mostrarAviso(`Ação "${rotulo}" concluída. Novo status: ${STATUS_ROTULO[r.status] || r.status}.`, true);
+        await atualizarHistorico(d);
     } catch (e) {
         erro(e);
-        if (e.status === 409) await telaDetalhe(id).catch(() => {});
-        else app.querySelectorAll('[data-acao]').forEach(b => b.disabled = false);
+        if (e.status === 409) await recarregarSolicitacao(d).catch(erro);
+        else if (botao.isConnected) { botoes.forEach(b => b.disabled = false); ocupar(botao, false); }
     }
 }
 
@@ -709,60 +976,93 @@ function listaAnexos(anexos, ctx) {
         </li>`).join('')}</ul>`;
 }
 
-function ligarAnexos(id) {
-    app.querySelectorAll('[data-baixar]').forEach(b => b.onclick = () => baixarAnexo(id, b.dataset.baixar, b.dataset.nome));
-    app.querySelectorAll('[data-remover]').forEach(b => b.onclick = () => removerAnexo(id, b.dataset.remover));
-    app.querySelectorAll('[data-reverificar]').forEach(b => b.onclick = () => reverificarAnexo(id, b.dataset.reverificar, b));
+/** So a lista e o contador de anexos (o formulario de envio fica como esta, com o arquivo escolhido). */
+function desenharListaAnexos(d) {
+    const lista = document.getElementById('lista-anexos');
+    if (!lista) return;
+    preencher(lista, listaAnexos(d.s.anexos, permissoesDetalhe(d.u, d.s).anexos));
+    document.getElementById('anexos-contador').textContent = d.s.anexos.length;
 }
 
-/** Enquanto algum anexo estiver VERIFICANDO, atualiza so a lista de anexos a cada 3 s (ate ~1 min). */
-function acompanharVerificacao(id, anexos, ctx, tentativas = 0) {
+/** Delegacao no card: a lista e redesenhada sem religar eventos. */
+function ligarAnexos(d) {
+    const card = document.getElementById('det-anexos');
+    if (!card) return;
+    card.onclick = e => {
+        const b = e.target.closest('button[data-baixar], button[data-remover], button[data-reverificar]');
+        if (!b) return;
+        if (b.dataset.baixar) baixarAnexo(d.id, b.dataset.baixar, b.dataset.nome, b);
+        else if (b.dataset.remover) removerAnexo(d, b.dataset.remover, b);
+        else reverificarAnexo(d, b.dataset.reverificar, b);
+    };
+    const form = document.getElementById('form-anexo');
+    if (form) form.onsubmit = e => { e.preventDefault(); enviarAnexo(d, form); };
+}
+
+/**
+ * Enquanto algum anexo estiver VERIFICANDO, consulta GET /{id}/anexos com intervalo crescente (2 s, 3 s, 4,5 s...
+ * ate 15 s; no maximo 12 vezes, cerca de 2 min) e redesenha so a lista quando algo muda. Para ao sair da tela.
+ */
+function acompanharVerificacao(d, tentativa = 0) {
     clearTimeout(pollingAnexos);
-    if (!anexos.some(a => a.statusVerificacao === 'VERIFICANDO') || tentativas >= 20) return;
+    if (!d.s.anexos.some(a => a.statusVerificacao === 'VERIFICANDO') || tentativa >= 12) return;
+    const sinal = controleTela.signal;
+    const espera = Math.min(2000 * Math.pow(1.5, tentativa), 15000);
     pollingAnexos = setTimeout(async () => {
-        const lista = document.getElementById('lista-anexos');
-        if (!lista) return; // saiu da tela
+        if (sinal.aborted || !document.getElementById('lista-anexos')) return; // saiu da tela
         try {
-            const atual = (await api('/' + id)).anexos;
-            const aindaLa = document.getElementById('lista-anexos');
-            if (!aindaLa) return;
-            aindaLa.innerHTML = listaAnexos(atual, ctx);
-            ligarAnexos(id);
-            acompanharVerificacao(id, atual, ctx, tentativas + 1);
-        } catch (e) { /* tenta de novo no proximo ciclo */ acompanharVerificacao(id, anexos, ctx, tentativas + 1); }
-    }, 3000);
+            const atuais = await api(`/${d.id}/anexos`, { signal: sinal });
+            if (sinal.aborted) return;
+            if (JSON.stringify(atuais) !== JSON.stringify(d.s.anexos)) {
+                d.s.anexos = atuais;
+                desenharListaAnexos(d);
+            }
+        } catch (e) {
+            if (cancelado(e) || e.status === 401 || e.status === 403 || e.status === 404) return;
+            /* outra falha: tenta de novo no proximo ciclo */
+        }
+        acompanharVerificacao(d, tentativa + 1);
+    }, espera);
 }
 
-async function reverificarAnexo(id, anexoId, botao) {
-    botao.disabled = true;
+async function reverificarAnexo(d, anexoId, botao) {
+    ocupar(botao);
     try {
-        await api(`/${id}/anexos/${anexoId}/reverificar`, { method: 'POST', acao: true });
-        await telaDetalhe(id);
+        const anexo = await api(`/${d.id}/anexos/${anexoId}/reverificar`, { method: 'POST', acao: true });
+        d.s.anexos = d.s.anexos.map(a => a.id === anexoId ? anexo : a);
+        desenharListaAnexos(d);
+        acompanharVerificacao(d);
         mostrarAviso('Verificação solicitada. O resultado aparece em alguns segundos.', true);
     } catch (e) {
         erro(e);
-        botao.disabled = false;
+        ocupar(botao, false);
     }
 }
 
-async function enviarAnexo(id, form) {
+async function enviarAnexo(d, form) {
     const arquivo = form.querySelector('#arquivo').files[0];
     if (!arquivo) return;
     if (arquivo.size > 5 * 1024 * 1024) return mostrarAviso('Arquivo maior que o limite de 5 MB.');
     const corpo = new FormData();
     corpo.append('arquivo', arquivo);
-    form.querySelector('button').disabled = true;
+    const botao = form.querySelector('button');
+    ocupar(botao);
     try {
-        await api(`/${id}/anexos`, { method: 'POST', body: corpo });
-        await telaDetalhe(id);
+        const anexo = await api(`/${d.id}/anexos`, { method: 'POST', body: corpo });
+        d.s.anexos = [...d.s.anexos, anexo];
+        form.reset();
+        desenharListaAnexos(d);
+        acompanharVerificacao(d);
         mostrarAviso('Anexo enviado.', true);
     } catch (e) {
         erro(e);
-        form.querySelector('button').disabled = false;
+    } finally {
+        ocupar(botao, false);
     }
 }
 
-async function baixarAnexo(id, anexoId, nome) {
+async function baixarAnexo(id, anexoId, nome, botao) {
+    ocupar(botao);
     try {
         const blob = await api(`/${id}/anexos/${anexoId}`, { blob: true });
         const url = URL.createObjectURL(blob);
@@ -775,17 +1075,22 @@ async function baixarAnexo(id, anexoId, nome) {
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (e) {
         erro(e);
+    } finally {
+        ocupar(botao, false);
     }
 }
 
-async function removerAnexo(id, anexoId) {
+async function removerAnexo(d, anexoId, botao) {
     if (!(await modalConfirmar({ titulo: 'Remover anexo', mensagem: 'Remover este anexo?', textoOk: 'Remover', perigo: true }))) return;
+    ocupar(botao);
     try {
-        await api(`/${id}/anexos/${anexoId}`, { method: 'DELETE' });
-        await telaDetalhe(id);
+        await api(`/${d.id}/anexos/${anexoId}`, { method: 'DELETE' });
+        d.s.anexos = d.s.anexos.filter(a => a.id !== anexoId);
+        desenharListaAnexos(d);
         mostrarAviso('Anexo removido.', true);
     } catch (e) {
         erro(e);
+        ocupar(botao, false);
     }
 }
 
@@ -798,6 +1103,7 @@ async function carregarParecer(id, tentativas = 0) {
     try {
         p = await api(`/${id}/parecer-ia`);
     } catch (e) {
+        if (cancelado(e)) return; // saiu da tela
         if (e.status !== 404) { card.innerHTML = cabecalhoParecer() + `<p class="muted">${esc(e.message)}</p>`; return; }
     }
     if (!document.getElementById('parecer')) return; // usuario saiu da tela
@@ -849,7 +1155,7 @@ function cabecalhoParecer() {
 }
 
 async function regerarParecer(id, botao) {
-    botao.disabled = true;
+    ocupar(botao);
     try {
         await api(`/${id}/parecer-ia/regerar`, { method: 'POST', acao: true });
         mostrarAviso('Novo parecer solicitado. Ele aparece aqui em alguns segundos.', true);
@@ -857,6 +1163,6 @@ async function regerarParecer(id, botao) {
         carregarParecer(id, 1);
     } catch (e) {
         erro(e);
-        botao.disabled = false;
+        ocupar(botao, false);
     }
 }

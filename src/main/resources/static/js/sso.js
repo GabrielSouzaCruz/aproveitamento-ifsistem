@@ -2,10 +2,15 @@
 
 /* Login unico (ifsistem-auth): le GET /config, carrega ${authUrl}/ifsistem-sso.js e configura IfsistemSSO.
  * Todas as paginas esperam `ssoPronto` antes de usar IfsistemSSO. */
-const ssoPronto = (async () => {
-    const resp = await fetch('config');
+
+/** GET /config lido uma vez so por pagina (este arquivo e js/portal-link.js usam). */
+const configPronta = fetch('config').then(resp => {
     if (!resp.ok) throw new Error('Não foi possível ler a configuração do sistema.');
-    const c = await resp.json();
+    return resp.json();
+});
+
+const ssoPronto = (async () => {
+    const c = await configPronta;
     const authUrl = String(c.authUrl || '').replace(/\/+$/, '');
     window.IFSISTEM_AUTH_URL = authUrl; // js/usuarios.js chama a API /usuarios direto neste endereço
     await new Promise((ok, falha) => {
