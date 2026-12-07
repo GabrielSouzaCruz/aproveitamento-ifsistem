@@ -1,6 +1,8 @@
 package ifsuldeminas.edu.br.ifsystem.aproveitamento.service;
 
+import ifsuldeminas.edu.br.ifsystem.aproveitamento.api.AproveitamentoDtos.AnexoResposta;
 import ifsuldeminas.edu.br.ifsystem.aproveitamento.api.AproveitamentoDtos.CriarSolicitacao;
+import ifsuldeminas.edu.br.ifsystem.aproveitamento.repository.ExtrasDetalhe;
 import ifsuldeminas.edu.br.ifsystem.aproveitamento.api.AproveitamentoDtos.DisciplinaCursadaEntrada;
 import ifsuldeminas.edu.br.ifsystem.aproveitamento.api.AproveitamentoDtos.HistoricoItem;
 import ifsuldeminas.edu.br.ifsystem.aproveitamento.api.AproveitamentoDtos.SolicitacaoDetalhe;
@@ -40,14 +42,11 @@ public class SolicitacaoService {
     private final PreDiagnosticoRepository preDiagnosticos;
     private final HistoricoStatusRepository historicos;
     private final DisciplinaCursoRepository catalogo;
-    private final CatalogoService coordenadores;
 
     public SolicitacaoService(SolicitacaoRepository solicitacoes, DisciplinaCursadaRepository disciplinas,
                               AnexoRepository anexos, PreDiagnosticoRepository preDiagnosticos,
-                              HistoricoStatusRepository historicos, DisciplinaCursoRepository catalogo,
-                              CatalogoService coordenadores) {
+                              HistoricoStatusRepository historicos, DisciplinaCursoRepository catalogo) {
         this.catalogo = catalogo;
-        this.coordenadores = coordenadores;
         this.solicitacoes = solicitacoes;
         this.disciplinas = disciplinas;
         this.anexos = anexos;
@@ -119,23 +118,38 @@ public class SolicitacaoService {
                         "disciplinaDestinoId inexistente ou inativa"));
     }
 
-    /** {@code podeDecidir}: o usuario e professor coordenador do curso da solicitacao. */
+    /**
+     * {@code podeDecidir}: o usuario e professor coordenador do curso da solicitacao. Anexos vem da projecao
+     * (sem textoExtraido); nova tentativa e coordenacao saem de uma consulta so.
+     */
     @Transactional(readOnly = true)
     public SolicitacaoDetalhe detalhar(UUID id, UUID usuarioId, Perfil perfil) {
         Solicitacao s = buscar(id);
-        boolean podeDecidir = perfil == Perfil.PROFESSOR && coordenadores.coordena(usuarioId, s);
+        ExtrasDetalhe extras = solicitacoes.extrasDoDetalhe(id, perfil == Perfil.PROFESSOR ? usuarioId : null)
+                .orElse(new ExtrasDetalhe(null, 0L));
+        boolean podeDecidir = perfil == Perfil.PROFESSOR && extras.coordena();
         Solicitacao origem = s.getSolicitacaoOrigem();
         UUID origemId = origem == null ? null : origem.getId();
         String motivo = origemId == null ? null : historicos.findBySolicitacaoIdOrderByCriadoEmAsc(origemId).stream()
                 .filter(h -> h.getStatusNovo() == StatusSolicitacao.INDEFERIDA)
                 .reduce((a, b) -> b).map(HistoricoStatus::getObservacao).orElse(null);
-        UUID novaId = solicitacoes.findBySolicitacaoOrigemId(id).map(Solicitacao::getId).orElse(null);
-        return SolicitacaoDetalhe.de(s,
+        return SolicitacaoDetalhe.montar(s,
                 disciplinas.findBySolicitacaoId(id),
-                anexos.findBySolicitacaoId(id),
+                resumosAnexos(id, perfil),
                 preDiagnosticos.findBySolicitacaoId(id).orElse(null),
-                podeDecidir, perfil != Perfil.ALUNO)
-                .comOrigem(origemId, novaId, motivo);
+                podeDecidir)
+                .comOrigem(origemId, extras.novaTentativaId(), motivo);
+    }
+
+    /** Anexos da solicitacao (para o polling da verificacao); motivo e tipo so para quem nao e aluno. */
+    @Transactional(readOnly = true)
+    public List<AnexoResposta> anexos(UUID id, Perfil perfil) {
+        return resumosAnexos(id, perfil);
+    }
+
+    private List<AnexoResposta> resumosAnexos(UUID id, Perfil perfil) {
+        boolean verMotivo = perfil != Perfil.ALUNO;
+        return anexos.resumosDaSolicitacao(id).stream().map(a -> AnexoResposta.de(a, verMotivo)).toList();
     }
 
     @Transactional(readOnly = true)
@@ -150,19 +164,7 @@ public class SolicitacaoService {
      */
     @Transactional(readOnly = true)
     public List<SolicitacaoResumo> listar(StatusSolicitacao status, UUID alunoId, UUID cursoId, UUID professorId) {
-        List<Solicitacao> encontradas;
-        if (alunoId != null)
-            encontradas = solicitacoes.findByAlunoId(alunoId);
-        else if (status != null)
-            encontradas = solicitacoes.findByStatus(status);
-        else
-            encontradas = solicitacoes.findAll();
-        return encontradas.stream()
-                .filter(s -> status == null || s.getStatus() == status)
-                .filter(s -> cursoId == null || (s.getDisciplinaCursoDestino() != null
-                        && cursoId.equals(s.getDisciplinaCursoDestino().getCurso().getId())))
-                .filter(s -> professorId == null || coordenadores.coordena(professorId, s))
-                .map(SolicitacaoResumo::de).toList();
+        return solicitacoes.fila(status, alunoId, cursoId, professorId);
     }
 
     /** Consulta leve da solicitacao (sem filhos); 404 se nao existir. */

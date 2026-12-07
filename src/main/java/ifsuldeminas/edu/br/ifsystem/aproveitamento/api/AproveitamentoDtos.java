@@ -1,6 +1,7 @@
 package ifsuldeminas.edu.br.ifsystem.aproveitamento.api;
 
 import ifsuldeminas.edu.br.ifsystem.aproveitamento.domain.Anexo;
+import ifsuldeminas.edu.br.ifsystem.aproveitamento.domain.AnexoResumo;
 import ifsuldeminas.edu.br.ifsystem.aproveitamento.domain.DisciplinaCursada;
 import ifsuldeminas.edu.br.ifsystem.aproveitamento.domain.DisciplinaCurso;
 import ifsuldeminas.edu.br.ifsystem.aproveitamento.domain.HistoricoStatus;
@@ -88,9 +89,13 @@ public final class AproveitamentoDtos {
         }
 
         public static AnexoResposta de(Anexo a, boolean comMotivo) {
-            return new AnexoResposta(a.getId(), a.getNomeArquivo(), a.getTamanho(), a.getCriadoEm(),
-                    a.getStatusVerificacao(), comMotivo ? a.getTipoDetectado() : null,
-                    comMotivo ? a.getMotivoVerificacao() : null);
+            return de(AnexoResumo.de(a), comMotivo);
+        }
+
+        public static AnexoResposta de(AnexoResumo a, boolean comMotivo) {
+            return new AnexoResposta(a.id(), a.nomeArquivo(), a.tamanho(), a.criadoEm(),
+                    a.statusVerificacao(), comMotivo ? a.tipoDetectado() : null,
+                    comMotivo ? a.motivoVerificacao() : null);
         }
     }
 
@@ -138,12 +143,21 @@ public final class AproveitamentoDtos {
         public static SolicitacaoDetalhe de(Solicitacao s, List<DisciplinaCursada> disciplinas,
                                             List<Anexo> anexos, PreDiagnostico preDiagnostico,
                                             boolean podeDecidir, boolean verMotivoAnexos) {
+            return montar(s, disciplinas,
+                    anexos.stream().map(a -> AnexoResposta.de(a, verMotivoAnexos)).toList(),
+                    preDiagnostico, podeDecidir);
+        }
+
+        /** Com os anexos ja convertidos (vindos da projecao {@code AnexoResumo}, sem textoExtraido). */
+        public static SolicitacaoDetalhe montar(Solicitacao s, List<DisciplinaCursada> disciplinas,
+                                                List<AnexoResposta> anexos, PreDiagnostico preDiagnostico,
+                                                boolean podeDecidir) {
             DisciplinaCurso destino = s.getDisciplinaCursoDestino();
             return new SolicitacaoDetalhe(s.getId(), s.getAlunoId(), s.getCurso(),
                     destino == null ? null : destino.getCurso().getId(), s.getDisciplinaDestino(),
                     s.getCargaHorariaDestino(), destino == null ? null : destino.getEmenta(), s.getStatus(), s.getCriadoEm(), s.getAtualizadoEm(),
                     disciplinas.stream().map(DisciplinaCursadaResposta::de).toList(),
-                    anexos.stream().map(a -> AnexoResposta.de(a, verMotivoAnexos)).toList(),
+                    anexos,
                     preDiagnostico == null ? null : PreDiagnosticoResposta.de(preDiagnostico),
                     podeDecidir, null, null, null);
         }

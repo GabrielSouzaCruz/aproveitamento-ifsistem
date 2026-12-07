@@ -168,6 +168,14 @@ public class AproveitamentoController {
                 .body(AnexoResposta.de(anexo));
     }
 
+    /** Anexos da solicitacao, sem textoExtraido nem bytes (polling da verificacao). Mesmas permissoes do detalhe. */
+    @GetMapping("/{id}/anexos")
+    public List<AnexoResposta> listarAnexos(@PathVariable UUID id) {
+        Usuario usuario = usuarioAtual();
+        exigirDonoSeAluno(usuario, solicitacoes.buscar(id).getAlunoId());
+        return solicitacoes.anexos(id, usuario.perfil());
+    }
+
     @GetMapping("/{id}/anexos/{anexoId}")
     public ResponseEntity<byte[]> baixarAnexo(@PathVariable UUID id, @PathVariable UUID anexoId) {
         Usuario usuario = usuarioAtual();

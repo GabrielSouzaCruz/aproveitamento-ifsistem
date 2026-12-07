@@ -1,6 +1,9 @@
 package ifsuldeminas.edu.br.ifsystem.aproveitamento.api;
 
+import ifsuldeminas.edu.br.ifsystem.aproveitamento.api.AproveitamentoDtos.AnexoResposta;
 import ifsuldeminas.edu.br.ifsystem.aproveitamento.api.AproveitamentoDtos.HistoricoItem;
+import ifsuldeminas.edu.br.ifsystem.aproveitamento.domain.StatusVerificacao;
+import ifsuldeminas.edu.br.ifsystem.aproveitamento.domain.TipoDetectado;
 import ifsuldeminas.edu.br.ifsystem.aproveitamento.api.AproveitamentoDtos.SolicitacaoDetalhe;
 import ifsuldeminas.edu.br.ifsystem.aproveitamento.domain.Anexo;
 import ifsuldeminas.edu.br.ifsystem.aproveitamento.domain.AnexoConteudo;
@@ -341,6 +344,62 @@ class AproveitamentoControllerTest {
                 .andExpect(status().isOk());
 
         verify(solicitacoes).listar(null, null, curso, null);
+    }
+
+    // ---------- GET anexos (polling da verificacao) ----------
+
+    private AnexoResposta anexoResposta(boolean comMotivo) {
+        return new AnexoResposta(UUID.randomUUID(), "ementa.pdf", 10L, OffsetDateTime.now(),
+                StatusVerificacao.VERIFICANDO, comMotivo ? TipoDetectado.EMENTA : null, comMotivo ? "motivo" : null);
+    }
+
+    @Test
+    void listarAnexosPeloAlunoDonoRetorna200() throws Exception {
+        when(solicitacoes.buscar(solicitacaoId)).thenReturn(solicitacao(aluno));
+        when(solicitacoes.anexos(solicitacaoId, Perfil.ALUNO)).thenReturn(List.of(anexoResposta(false)));
+
+        mvc.perform(como(get("/aproveitamentos/{id}/anexos", solicitacaoId), aluno, Perfil.ALUNO))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].statusVerificacao").value("VERIFICANDO"))
+                .andExpect(jsonPath("$[0].motivoVerificacao").doesNotExist());
+    }
+
+    @Test
+    void listarAnexosDeOutroAlunoRetorna403() throws Exception {
+        when(solicitacoes.buscar(solicitacaoId)).thenReturn(solicitacao(outroAluno));
+
+        mvc.perform(como(get("/aproveitamentos/{id}/anexos", solicitacaoId), aluno, Perfil.ALUNO))
+                .andExpect(status().isForbidden());
+        verify(solicitacoes, never()).anexos(any(), any());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Perfil.class, names = {"SERVIDOR", "PROFESSOR"})
+    void listarAnexosPelaEquipeTrazOMotivo(Perfil perfil) throws Exception {
+        UUID usuario = UUID.randomUUID();
+        when(solicitacoes.buscar(solicitacaoId)).thenReturn(solicitacao(outroAluno));
+        when(solicitacoes.anexos(solicitacaoId, perfil)).thenReturn(List.of(anexoResposta(true)));
+
+        mvc.perform(como(get("/aproveitamentos/{id}/anexos", solicitacaoId), usuario, perfil))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].motivoVerificacao").value("motivo"))
+                .andExpect(jsonPath("$[0].tipoDetectado").value("EMENTA"));
+    }
+
+    @Test
+    void listarAnexosInexistenteRetorna404() throws Exception {
+        when(solicitacoes.buscar(solicitacaoId))
+                .thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND, "Solicitacao nao encontrada"));
+
+        mvc.perform(como(get("/aproveitamentos/{id}/anexos", solicitacaoId), servidor, Perfil.SERVIDOR))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void listarAnexosSemTokenRetorna401() throws Exception {
+        mvc.perform(get("/aproveitamentos/{id}/anexos", solicitacaoId))
+                .andExpect(status().isUnauthorized());
+        verifyNoInteractions(solicitacoes);
     }
 
     // ---------- GET historico ----------
