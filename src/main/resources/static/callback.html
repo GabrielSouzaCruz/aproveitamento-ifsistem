@@ -6,6 +6,7 @@
     <title>IF Conect</title>
     <link rel="icon" type="image/png" href="img/favicon.png">
     <link rel="stylesheet" href="style.css">
+    <script defer src="js/sso.js"></script>
 </head>
 <body class="sem-sessao">
 <main class="conteudo">
@@ -17,8 +18,9 @@
         <button type="button" id="voltar" class="btn" hidden>Tentar novamente</button>
     </section>
 </main>
-<script src="js/sso.js"></script>
 <script>
+// js/sso.js tem defer: roda antes do DOMContentLoaded, entao ssoPronto ja existe aqui.
+document.addEventListener('DOMContentLoaded', () => {
     const aviso = setTimeout(() => { document.getElementById('conectando').hidden = false; }, 5000);
     ssoPronto
         .then(() => IfsistemSSO.handleCallback())
@@ -38,6 +40,7 @@
                 ssoPronto.then(() => IfsistemSSO.login()).catch(() => location.replace('/'));
             };
         });
+});
 </script>
 </body>
 </html>
