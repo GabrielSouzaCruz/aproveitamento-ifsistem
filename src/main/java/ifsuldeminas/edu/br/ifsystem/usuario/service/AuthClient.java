@@ -2,6 +2,8 @@ package ifsuldeminas.edu.br.ifsystem.usuario.service;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import ifsuldeminas.edu.br.ifsystem.usuario.domain.Perfil;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -15,6 +17,8 @@ import java.util.UUID;
 /** Consulta a API /usuarios do ifsistem-auth com o token do proprio usuario (o auth so aceita SERVIDOR). */
 @Component
 public class AuthClient {
+    private static final Logger log = LoggerFactory.getLogger(AuthClient.class);
+
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record UsuarioAuth(UUID id, String nome, String cpf, String matricula, Perfil perfil, boolean ativo) {
     }
@@ -51,8 +55,10 @@ public class AuthClient {
                     .retrieve().body(Pagina.class);
             return r == null || r.conteudo() == null ? List.of() : r.conteudo();
         } catch (RestClientException e) {
+            // O detalhe (URL do auth etc.) vai so para o log; a mensagem abaixo aparece na tela.
+            log.warn("Consulta de professores recusada pelo auth: {}", e.getMessage());
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
-                    "O ifsistem-auth nao aceitou a consulta de professores: " + e.getMessage());
+                    "O IF Conect não aceitou a consulta de professores. Tente novamente.");
         }
     }
 }

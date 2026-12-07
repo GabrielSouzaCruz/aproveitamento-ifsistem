@@ -218,7 +218,7 @@ class SegurancaSsoTest {
     @Test
     void buscaPorCpfComAuthRecusandoRetorna502SemContornar() throws Exception {
         when(authClient.buscarProfessores(anyString(), any(), anyString())).thenThrow(
-                new ResponseStatusException(HttpStatus.BAD_GATEWAY, "O ifsistem-auth nao aceitou a consulta"));
+                new ResponseStatusException(HttpStatus.BAD_GATEWAY, "O IF Conect não aceitou a consulta de professores. Tente novamente."));
 
         mvc.perform(get("/professores").param("cpf", cpfAleatorio())
                         .header("Authorization", bearer(UUID.randomUUID(), Perfil.SERVIDOR, cpfAleatorio())))

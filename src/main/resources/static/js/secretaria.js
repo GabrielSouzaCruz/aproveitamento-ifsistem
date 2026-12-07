@@ -379,7 +379,7 @@ async function telaCoordenadores() {
                             : '<option value="">Nenhum professor ativo disponível para vincular</option>'}
                     </select></div>
             </div>
-            ${est.professores.length === 0 ? '<p class="dica">Nenhum professor entrou no sistema ainda. Busque pelo CPF ou SIAPE abaixo; o cadastro dos usuários é feito no ifsistem-auth.</p>' : ''}
+            ${est.professores.length === 0 ? '<p class="dica">Nenhum professor entrou no sistema ainda. Busque pelo CPF ou SIAPE abaixo; o cadastro dos usuários é feito no IF Conect.</p>' : ''}
             <div class="acoes">
                 <button type="submit" class="btn" ${habilitado ? '' : 'disabled'}>Vincular</button>
             </div>`);
@@ -388,12 +388,12 @@ async function telaCoordenadores() {
         preencher(formBusca, `
             <div class="card-cab"><div>
                 <h2>Buscar professor por CPF ou SIAPE</h2>
-                <p class="card-sub">Procura também no cadastro do ifsistem-auth, mesmo que o professor ainda não tenha entrado aqui.</p>
+                <p class="card-sub">Encontre um professor pelo CPF ou SIAPE para vinculá-lo como coordenador, mesmo que ele ainda não tenha acessado o Aproveitamento.</p>
             </div></div>
             <div class="grade-campos">
                 <div class="campo"><label for="busca-doc">CPF ou SIAPE</label>
                     <input id="busca-doc" inputmode="numeric" placeholder="CPF (000.000.000-00) ou SIAPE" maxlength="20" autocomplete="off" value="${esc(docBuscaProfessor)}">
-                    <p class="dica">Só números; CPF pode ter máscara.</p></div>
+                    <p class="dica">Digite só números. O CPF pode ter pontos e traço.</p></div>
             </div>
             ${docBuscaProfessor && est.professores.length === 0 ? '<p class="dica">Nenhum professor ativo com este CPF ou SIAPE.</p>' : ''}
             <div class="acoes">
