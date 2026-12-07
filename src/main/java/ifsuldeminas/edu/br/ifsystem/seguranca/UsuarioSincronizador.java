@@ -17,7 +17,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Copia o usuario do token para public.usuarios (upsert: id = sub, nome, cpf, perfil, ativo), para as telas
+ * Copia o usuario do token para public.usuarios (upsert: id = sub, nome, cpf, matricula, perfil, ativo), para as telas
  * enxergarem nomes e a vinculacao de coordenador checar PROFESSOR ativo. A fonte da verdade e o auth.
  * So grava na primeira requisicao de um sub (ou quando as claims mudam); depois fica em memoria.
  * O SecurityConfig o encaixa na cadeia de seguranca e desliga o registro automatico como filtro de servlet.
@@ -51,7 +51,7 @@ public class UsuarioSincronizador extends OncePerRequestFilter {
         if (u.equals(sincronizados.get(u.id())))
             return;
         try {
-            locais.gravar(u.id(), u.nome(), u.cpf(), u.perfil(), true);
+            locais.gravar(u.id(), u.nome(), u.cpf(), u.matricula(), u.perfil(), true);
             sincronizados.put(u.id(), u);
         } catch (RuntimeException e) {
             // Ex.: CPF ja usado por outro id local. A requisicao segue; so a copia local fica defasada.

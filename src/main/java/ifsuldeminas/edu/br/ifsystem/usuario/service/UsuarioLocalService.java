@@ -20,18 +20,21 @@ public class UsuarioLocalService {
         this.tx = tx;
     }
 
-    /** Upsert por id. Se duas requisicoes inserem o mesmo id ao mesmo tempo, a perdedora repete como update. */
-    public void gravar(UUID id, String nome, String cpf, Perfil perfil, boolean ativo) {
+    /**
+     * Upsert por id; {@code matricula} e a matricula do aluno ou o SIAPE (null quando a conta nao tem).
+     * Se duas requisicoes inserem o mesmo id ao mesmo tempo, a perdedora repete como update.
+     */
+    public void gravar(UUID id, String nome, String cpf, String matricula, Perfil perfil, boolean ativo) {
         try {
-            tx.executeWithoutResult(s -> aplicar(id, nome, cpf, perfil, ativo));
+            tx.executeWithoutResult(s -> aplicar(id, nome, cpf, matricula, perfil, ativo));
         } catch (DataIntegrityViolationException concorrente) {
-            tx.executeWithoutResult(s -> aplicar(id, nome, cpf, perfil, ativo));
+            tx.executeWithoutResult(s -> aplicar(id, nome, cpf, matricula, perfil, ativo));
         }
     }
 
-    private void aplicar(UUID id, String nome, String cpf, Perfil perfil, boolean ativo) {
+    private void aplicar(UUID id, String nome, String cpf, String matricula, Perfil perfil, boolean ativo) {
         Usuario u = repository.findById(id).orElseGet(() -> new Usuario(id));
-        u.sincronizar(nome, cpf, perfil, ativo);
+        u.sincronizar(nome, cpf, matricula, perfil, ativo);
         repository.saveAndFlush(u);
     }
 }

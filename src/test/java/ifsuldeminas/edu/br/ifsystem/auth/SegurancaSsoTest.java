@@ -4,6 +4,7 @@ import ifsuldeminas.edu.br.ifsystem.usuario.domain.Perfil;
 import ifsuldeminas.edu.br.ifsystem.usuario.domain.StatusUsuario;
 import ifsuldeminas.edu.br.ifsystem.usuario.repository.UsuarioRepository;
 import ifsuldeminas.edu.br.ifsystem.usuario.service.AuthClient;
+import ifsuldeminas.edu.br.ifsystem.usuario.service.AuthClient.Documento;
 import ifsuldeminas.edu.br.ifsystem.usuario.service.AuthClient.UsuarioAuth;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -24,8 +25,13 @@ import java.util.UUID;
 
 import static ifsuldeminas.edu.br.ifsystem.auth.AuthTestSupport.bearer;
 import static ifsuldeminas.edu.br.ifsystem.auth.AuthTestSupport.cpfAleatorio;
+import static ifsuldeminas.edu.br.ifsystem.auth.AuthTestSupport.siapeAleatorio;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -134,24 +140,84 @@ class SegurancaSsoTest {
     void buscaPorCpfConsultaOAuthComOTokenDoServidorESincronizaOProfessor() throws Exception {
         UUID professor = UUID.randomUUID();
         String cpf = cpfAleatorio();
+        String siape = siapeAleatorio();
         String servidor = bearer(UUID.randomUUID(), Perfil.SERVIDOR, cpfAleatorio());
-        when(authClient.listarProfessores(anyString())).thenReturn(List.of(
-                new UsuarioAuth(professor, "Paulo Professor", cpf, Perfil.PROFESSOR, true),
-                new UsuarioAuth(UUID.randomUUID(), "Outro", cpfAleatorio(), Perfil.PROFESSOR, true)));
+        when(authClient.buscarProfessores(anyString(), eq(Documento.CPF), eq(cpf))).thenReturn(List.of(
+                new UsuarioAuth(professor, "Paulo Professor", cpf, siape, Perfil.PROFESSOR, true)));
 
-        mvc.perform(get("/professores").param("cpf", cpf).header("Authorization", servidor))
+        mvc.perform(get("/professores").param("cpf", mascarar(cpf)).header("Authorization", servidor))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1))
                 .andExpect(jsonPath("$[0].id").value(professor.toString()))
-                .andExpect(jsonPath("$[0].nome").value("Paulo Professor"));
+                .andExpect(jsonPath("$[0].nome").value("Paulo Professor"))
+                .andExpect(jsonPath("$[0].matricula").value(siape));
 
-        verify(authClient).listarProfessores(servidor.substring("Bearer ".length()));
-        assertThat(usuarios.findById(professor)).isPresent();
+        verify(authClient).buscarProfessores(servidor.substring("Bearer ".length()), Documento.CPF, cpf);
+        assertThat(usuarios.findById(professor)).get().extracting(u -> u.getMatricula()).isEqualTo(siape);
+    }
+
+    @Test
+    void buscaPorSiapeConsultaOAuthPeloFiltroMatriculaESincronizaOProfessor() throws Exception {
+        UUID professor = UUID.randomUUID();
+        String cpf = cpfAleatorio();
+        String siape = siapeAleatorio();
+        String servidor = bearer(UUID.randomUUID(), Perfil.SERVIDOR, cpfAleatorio());
+        when(authClient.buscarProfessores(anyString(), eq(Documento.SIAPE), eq(siape))).thenReturn(List.of(
+                new UsuarioAuth(professor, "Sara Siape", cpf, siape, Perfil.PROFESSOR, true)));
+
+        for (String parametro : List.of("siape", "documento")) {
+            mvc.perform(get("/professores").param(parametro, siape).header("Authorization", servidor))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.length()").value(1))
+                    .andExpect(jsonPath("$[0].id").value(professor.toString()))
+                    .andExpect(jsonPath("$[0].cpf").value(cpf))
+                    .andExpect(jsonPath("$[0].matricula").value(siape));
+        }
+        verify(authClient, times(2)).buscarProfessores(servidor.substring("Bearer ".length()), Documento.SIAPE, siape);
+        verify(authClient, never()).buscarProfessores(anyString(), eq(Documento.CPF), anyString());
+        assertThat(usuarios.findById(professor)).get().satisfies(u -> {
+            assertThat(u.getMatricula()).isEqualTo(siape);
+            assertThat(u.getStatus()).isEqualTo(StatusUsuario.ATIVO);
+        });
+    }
+
+    @Test
+    void documentoComCpfValidoBuscaPorCpfEComLetrasDa400() throws Exception {
+        String cpf = cpfAleatorio();
+        String servidor = bearer(UUID.randomUUID(), Perfil.SERVIDOR, cpfAleatorio());
+        when(authClient.buscarProfessores(anyString(), any(), anyString())).thenReturn(List.of());
+
+        mvc.perform(get("/professores").param("documento", mascarar(cpf)).header("Authorization", servidor))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        verify(authClient).buscarProfessores(anyString(), eq(Documento.CPF), eq(cpf));
+
+        mvc.perform(get("/professores").param("documento", "SIAPE12").header("Authorization", servidor))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/professores").param("cpf", cpf).param("siape", "1234567").header("Authorization", servidor))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void claimMatriculaDoTokenVaiParaACopiaLocal() throws Exception {
+        UUID id = UUID.randomUUID();
+        String siape = siapeAleatorio();
+        mvc.perform(get("/cursos").header("Authorization", bearer(id, Perfil.PROFESSOR, cpfAleatorio(), siape)))
+                .andExpect(status().isOk());
+        assertThat(usuarios.findById(id)).get().extracting(u -> u.getMatricula()).isEqualTo(siape);
+
+        UUID semNumero = UUID.randomUUID();
+        mvc.perform(get("/cursos").header("Authorization", bearer(semNumero, Perfil.SERVIDOR, cpfAleatorio())))
+                .andExpect(status().isOk());
+        assertThat(usuarios.findById(semNumero)).get().extracting(u -> u.getMatricula()).isNull();
+    }
+
+    private static String mascarar(String cpf) {
+        return cpf.substring(0, 3) + "." + cpf.substring(3, 6) + "." + cpf.substring(6, 9) + "-" + cpf.substring(9);
     }
 
     @Test
     void buscaPorCpfComAuthRecusandoRetorna502SemContornar() throws Exception {
-        when(authClient.listarProfessores(anyString())).thenThrow(
+        when(authClient.buscarProfessores(anyString(), any(), anyString())).thenThrow(
                 new ResponseStatusException(HttpStatus.BAD_GATEWAY, "O ifsistem-auth nao aceitou a consulta"));
 
         mvc.perform(get("/professores").param("cpf", cpfAleatorio())

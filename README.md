@@ -82,7 +82,8 @@ O login é o login único do IFSISTEM (`ifsistem-auth`): abra http://localhost:8
 
 - O backend é *resource server*: valida o JWT (RS256) emitido pelo `ifsistem-auth` (assinatura e emissor, `AUTH_ISSUER`) e transforma a claim `perfil` em `ROLE_<PERFIL>`. Não há mais login, cadastro, senha nem JWT próprios aqui; a gestão de usuários é no auth (API `/usuarios` dele).
 - `public.usuarios` é só uma cópia de leitura (nomes nas telas e checagem de PROFESSOR ativo ao vincular coordenador). Na primeira requisição de um `sub` desconhecido, o registro é criado/atualizado a partir das claims (`sub`, `nome`, `cpf`, `perfil`).
-- Coordenadores: a tela lista os professores já sincronizados e permite buscar por CPF; a busca faz `GET {AUTH}/usuarios?perfil=PROFESSOR` com o token do próprio SERVIDOR e sincroniza o encontrado. Se o auth recusar, o sistema responde 502 (não há contorno).
+- Coordenadores: a tela lista os professores já sincronizados e permite buscar por **CPF ou SIAPE**. `GET /professores` aceita `?cpf=`, `?siape=` ou `?documento=` (11 dígitos com CPF válido = CPF; outro número = SIAPE) e faz `GET {AUTH}/usuarios?perfil=PROFESSOR&cpf=…` ou `&matricula=…` com o token do próprio SERVIDOR, sincronizando o encontrado (com o SIAPE). Se o auth recusar, o sistema responde 502 (não há contorno).
+- A cópia local de usuários (`public.usuarios`) guarda a `matricula` vinda da claim do token (matrícula do aluno ou SIAPE; `null` em contas antigas).
 - Front: `js/sso.js` lê `GET /config` (`authUrl`, `clientId=aproveitamento`), carrega `{authUrl}/ifsistem-sso.js` e configura o `IfsistemSSO`. `callback.html` conclui o login; o botão Sair faz o logout no auth.
 - Exemplo via API: `curl -H "Authorization: Bearer $ACCESS_TOKEN" http://localhost:8080/aproveitamentos` (o access token vem do fluxo do auth).
 

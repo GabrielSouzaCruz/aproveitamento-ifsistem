@@ -109,6 +109,12 @@ function modalForm({ titulo, mensagem, corpo = '', textoOk = 'Confirmar', perigo
         });
         const cpf = form.querySelector('[data-cpf]');
         if (cpf) cpf.addEventListener('input', () => { cpf.value = mascararCpf(cpf.value); });
+        const digitos = form.querySelector('[data-digitos]');
+        if (digitos) digitos.addEventListener('input', () => { digitos.value = apenasDigitos(digitos.value).slice(0, 20); });
+        // Rotulo do campo matricula acompanha o perfil escolhido (Matricula para aluno, SIAPE para os demais)
+        const rotulo = form.querySelector('[data-rotulo-matricula]');
+        if (rotulo && form.elements.perfil)
+            form.elements.perfil.addEventListener('change', () => { rotulo.textContent = rotuloMatricula(form.elements.perfil.value); });
         (form.querySelector('input:not([type=hidden]):not(:disabled), select') || ok).focus();
     });
 }
@@ -123,6 +129,13 @@ function campoSenha(id, rotulo) {
         </div>`;
 }
 
+/* Um so campo para todos os perfis: matricula academica do aluno, SIAPE de professor e servidor. */
+const rotuloMatricula = perfil => perfil === 'ALUNO' ? 'Matrícula' : 'SIAPE';
+
+function validarMatricula(m, rotulo) {
+    if (!/^\d{4,20}$/.test(m)) throw new Error(rotulo + ' inválido: use só números, de 4 a 20 dígitos.');
+}
+
 function validarSenha(s) {
     if (s.length < 8) throw new Error('A senha deve ter ao menos 8 caracteres.');
     if (new TextEncoder().encode(s).length > 72) throw new Error('A senha é longa demais (máximo de 72 caracteres).');
@@ -134,7 +147,7 @@ function linhaUsuario(u, eu) {
     return `
         <tr>
             <td class="celula-nome" data-rotulo="Nome"><strong>${esc(u.nome)}</strong><span class="sub">${esc(u.email)}</span></td>
-            <td class="nowrap" data-rotulo="Perfil"><span class="valor">${esc(PERFIL_CURTO[u.perfil] || PERFIL_ROTULO[u.perfil] || u.perfil)}<span class="sub">CPF ${esc(mascararCpf(u.cpf))}</span></span></td>
+            <td class="nowrap" data-rotulo="Perfil"><span class="valor">${esc(PERFIL_CURTO[u.perfil] || PERFIL_ROTULO[u.perfil] || u.perfil)}<span class="sub">CPF ${esc(mascararCpf(u.cpf))}</span><span class="sub">${esc(rotuloMatricula(u.perfil))} ${esc(u.matricula || '—')}</span></span></td>
             <td class="nowrap" data-rotulo="Situação">${seloAtivo(u.ativo)}</td>
             <td class="celula-acoes"><span class="acoes-linha">
                 <button type="button" class="btn btn-sec btn-mini" data-acao="editar" data-id="${esc(u.id)}">Editar</button>
@@ -172,8 +185,8 @@ async function telaUsuarios() {
                 <button type="button" class="btn" id="usr-novo">Novo usuário</button>
             </div>
             <div class="filtros">
-                <label>Buscar por nome ou CPF
-                    <input id="usr-busca" type="search" placeholder="Nome ou CPF" autocomplete="off" value="${esc(e.busca)}"></label>
+                <label>Buscar por nome, CPF ou matrícula/SIAPE
+                    <input id="usr-busca" type="search" placeholder="Nome, CPF ou matrícula/SIAPE" autocomplete="off" value="${esc(e.busca)}"></label>
                 <label>Perfil
                     <select id="usr-perfil">
                         <option value="">Todos</option>
@@ -261,16 +274,21 @@ function novoUsuario(aplicar) {
                         <option value="SERVIDOR">Servidor (secretaria)</option>
                     </select></div>
             </div>
+            <div class="campo"><label for="n-siape">SIAPE</label>
+                <input id="n-siape" name="matricula" data-digitos inputmode="numeric" maxlength="20" placeholder="Só números" autocomplete="off">
+                <p class="dica">Obrigatório para professor e servidor: só números, de 4 a 20 dígitos.</p></div>
             <div class="campo"><label for="n-email">E-mail institucional</label>
                 <input id="n-email" name="email" type="email" placeholder="nome@ifsuldeminas.edu.br" autocomplete="off"></div>
             ${campoSenha('n-senha', 'Senha inicial')}`,
         aoConfirmar: async form => {
             const v = nome => form.elements[nome].value.trim();
             const senha = form.elements.senha.value;
-            if (!v('nome') || !v('cpf') || !v('email') || !senha) throw new Error('Preencha todos os campos.');
+            if (!v('nome') || !v('cpf') || !v('matricula') || !v('email') || !senha) throw new Error('Preencha todos os campos.');
+            validarMatricula(v('matricula'), 'SIAPE');
             validarSenha(senha);
             await aplicar(() => apiAuth('/usuarios', { method: 'POST', json: {
-                nome: v('nome'), cpf: v('cpf'), email: v('email'), senhaInicial: senha, perfil: v('perfil')
+                nome: v('nome'), cpf: v('cpf'), email: v('email'), matricula: v('matricula'), senhaInicial: senha,
+                perfil: v('perfil')
             } }), 'Usuário criado.');
         }
     });
@@ -286,6 +304,9 @@ function editarUsuario(u, eu, aplicar) {
         corpo: `
             <div class="campo"><label for="e-nome">Nome completo</label><input id="e-nome" name="nome" value="${esc(u.nome)}" autocomplete="off"></div>
             <div class="campo"><label for="e-cpf">CPF</label><input id="e-cpf" value="${esc(mascararCpf(u.cpf))}" disabled></div>
+            <div class="campo"><label for="e-matricula" data-rotulo-matricula>${esc(rotuloMatricula(u.perfil))}</label>
+                <input id="e-matricula" name="matricula" data-digitos inputmode="numeric" maxlength="20" value="${esc(u.matricula || '')}" placeholder="Só números" autocomplete="off">
+                ${u.matricula ? '' : '<p class="dica">Conta sem número cadastrado. Informe-o para que a pessoa possa ser encontrada por ele.</p>'}</div>
             <div class="campo"><label for="e-email">E-mail</label><input id="e-email" name="email" type="email" value="${esc(u.email)}" autocomplete="off"></div>
             <div class="campo"><label for="e-tel">Telefone (opcional)</label><input id="e-tel" name="telefone" value="${esc(u.telefone || '')}" autocomplete="off"></div>
             <div class="campo"><label for="e-perfil">Perfil</label>
@@ -298,10 +319,14 @@ function editarUsuario(u, eu, aplicar) {
             const nome = form.elements.nome.value.trim();
             const email = form.elements.email.value.trim();
             if (!nome || !email) throw new Error('Nome e e-mail são obrigatórios.');
+            const perfil = fixo ? u.perfil : form.elements.perfil.value;
+            const matricula = form.elements.matricula.value.trim();
+            if (matricula) validarMatricula(matricula, rotuloMatricula(perfil));
             // O PUT substitui telefone, curso e periodo: reenvia o que ja existe para nao apagar.
+            // matricula vazia vai como null, que mantem a atual.
             await aplicar(() => apiAuth('/usuarios/' + u.id, { method: 'PUT', json: {
-                nome, email, telefone: form.elements.telefone.value.trim() || null,
-                curso: u.curso, periodo: u.periodo, perfil: fixo ? null : form.elements.perfil.value
+                nome, email, matricula: matricula || null, telefone: form.elements.telefone.value.trim() || null,
+                curso: u.curso, periodo: u.periodo, perfil: fixo ? null : perfil
             } }), 'Usuário atualizado.');
         }
     });

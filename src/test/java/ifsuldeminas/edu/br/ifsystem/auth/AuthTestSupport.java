@@ -33,13 +33,26 @@ public final class AuthTestSupport {
         return "Bearer teste." + id + "." + perfil + "." + cpf;
     }
 
+    /** Como {@link #bearer(UUID, Perfil, String)}, com a claim matricula (matricula do aluno ou SIAPE). */
+    public static String bearer(UUID id, Perfil perfil, String cpf, String matricula) {
+        return bearer(id, perfil, cpf) + "." + matricula;
+    }
+
     /** O Jwt que o {@link TestJwtDecoderConfig} devolve para um token de {@link #bearer}. */
     static Jwt decodificar(String token) {
         String[] p = token.split("\\.");
-        if (p.length != 4 || !p[0].equals("teste"))
+        if ((p.length != 4 && p.length != 5) || !p[0].equals("teste"))
             throw new org.springframework.security.oauth2.jwt.BadJwtException("token de teste invalido");
-        return new Jwt(token, Instant.now(), Instant.now().plusSeconds(3600), Map.of("alg", "none"),
+        Map<String, Object> claims = new java.util.HashMap<>(
                 Map.of("sub", p[1], "perfil", p[2], "cpf", p[3], "nome", "Teste " + p[2]));
+        if (p.length == 5)
+            claims.put("matricula", p[4]);
+        return new Jwt(token, Instant.now(), Instant.now().plusSeconds(3600), Map.of("alg", "none"), claims);
+    }
+
+    /** SIAPE aleatorio de 7 a 10 digitos (nunca parece um CPF), para testes que nao podem colidir. */
+    public static String siapeAleatorio() {
+        return String.valueOf(java.util.concurrent.ThreadLocalRandom.current().nextLong(1_000_000L, 10_000_000_000L));
     }
 
     /** CPF valido aleatorio (so digitos), para testes que nao podem colidir. */

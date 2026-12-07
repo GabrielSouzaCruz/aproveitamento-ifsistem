@@ -14,7 +14,8 @@ import java.util.UUID;
 
 /**
  * Copia local, somente para leitura nas telas, de um usuario do ifsistem-auth (a fonte da verdade).
- * O id e o sub do token. Colunas legadas (email, matricula, senha...) ficam fora do mapeamento e nulas.
+ * O id e o sub do token. A matricula (matricula do aluno ou SIAPE, so digitos) vem da claim "matricula" e pode
+ * ser nula (contas antigas). Colunas legadas (email, senha...) ficam fora do mapeamento e nulas.
  */
 @Entity
 @Table(name = "usuarios", uniqueConstraints = @UniqueConstraint(name = "uk_usuario_cpf", columnNames = "cpf"))
@@ -25,6 +26,7 @@ public class Usuario {
     private String nome;
     @Column(nullable = false, length = 11)
     private String cpf;
+    private String matricula;
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private Perfil perfil;
@@ -46,9 +48,10 @@ public class Usuario {
     }
 
     /** Aplica os dados vindos do auth (claims do token ou GET /usuarios). */
-    public void sincronizar(String nome, String cpf, Perfil perfil, boolean ativo) {
+    public void sincronizar(String nome, String cpf, String matricula, Perfil perfil, boolean ativo) {
         this.nome = nome == null || nome.isBlank() ? "(sem nome)" : nome;
         this.cpf = Cpf.normalizar(cpf);
+        this.matricula = matricula == null || matricula.isBlank() ? null : matricula.trim();
         this.perfil = perfil;
         this.status = ativo ? StatusUsuario.ATIVO : StatusUsuario.INATIVO;
     }
@@ -68,6 +71,11 @@ public class Usuario {
 
     public String getCpf() {
         return cpf;
+    }
+
+    /** Matricula do aluno ou SIAPE do professor/servidor; null em contas antigas. */
+    public String getMatricula() {
+        return matricula;
     }
 
     public Perfil getPerfil() {

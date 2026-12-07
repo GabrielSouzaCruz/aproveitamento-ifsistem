@@ -273,7 +273,7 @@ class CatalogoIntegrationTest {
         Logado servidor = novo(Perfil.SERVIDOR);
         Logado professor = novo(Perfil.PROFESSOR);
         Usuario u = usuarios.findById(professor.id()).orElseThrow();
-        u.sincronizar(u.getNome(), u.getCpf(), u.getPerfil(), false);
+        u.sincronizar(u.getNome(), u.getCpf(), u.getMatricula(), u.getPerfil(), false);
         usuarios.saveAndFlush(u);
         String cursoId = criarCurso(servidor, codigo());
 

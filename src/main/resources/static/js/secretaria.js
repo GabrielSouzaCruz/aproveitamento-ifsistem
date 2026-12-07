@@ -241,13 +241,19 @@ function mascaraCpf(cpf) {
 }
 
 let cursoCoordSelecionado = '';
-/** CPF digitado na busca de professor (consulta tambem o auth); vazio lista os ja sincronizados. */
-let cpfBuscaProfessor = '';
+/** CPF ou SIAPE digitado na busca de professor (so digitos; consulta tambem o auth); vazio lista os ja sincronizados. */
+let docBuscaProfessor = '';
+
+/** "CPF 000.000.000-00 · SIAPE 1234567" (o SIAPE so quando o professor tem). */
+function documentosProfessor(p) {
+    return 'CPF ' + mascaraCpf(p.cpf) + (p.matricula ? ' · SIAPE ' + p.matricula : '');
+}
 
 async function telaCoordenadores() {
     titulo('Coordenadores');
     app.innerHTML = '<p class="muted carregando">Carregando</p>';
-    const [cursos, professores] = await Promise.all([http('/cursos'), http('/professores' + (cpfBuscaProfessor ? '?cpf=' + encodeURIComponent(cpfBuscaProfessor) : ''))]);
+    // ?documento= : o backend decide pelo formato (11 digitos com CPF valido = CPF; outro numero = SIAPE)
+    const [cursos, professores] = await Promise.all([http('/cursos'), http('/professores' + (docBuscaProfessor ? '?documento=' + encodeURIComponent(docBuscaProfessor) : ''))]);
     if (!cursos.some(c => c.id === cursoCoordSelecionado)) cursoCoordSelecionado = cursos.length ? cursos[0].id : '';
     const coordenadores = cursoCoordSelecionado ? await http(`/cursos/${cursoCoordSelecionado}/coordenadores`) : [];
     const porId = new Map(professores.map(p => [p.id, p]));
@@ -280,7 +286,7 @@ async function telaCoordenadores() {
                         ${coordenadores.map(c => {
                             const p = porId.get(c.professorId);
                             return `<tr>
-                                <td class="celula-nome" data-rotulo="Professor"><strong>${esc(p ? p.nome : 'Professor não encontrado')}</strong><span class="sub">CPF ${esc(p ? mascaraCpf(p.cpf) : '—')}</span></td>
+                                <td class="celula-nome" data-rotulo="Professor"><strong>${esc(p ? p.nome : 'Professor não encontrado')}</strong><span class="sub">${esc(p ? documentosProfessor(p) : 'CPF —')}</span></td>
                                 <td class="celula-acoes"><button type="button" class="btn btn-excluir btn-mini" data-desvincular="${esc(c.professorId)}">Desvincular</button></td>
                             </tr>`;
                         }).join('')}
@@ -298,11 +304,11 @@ async function telaCoordenadores() {
                 <div class="campo"><label for="sel-prof">Professor (ativo)</label>
                     <select id="sel-prof" required ${candidatos.length && cursoCoordSelecionado ? '' : 'disabled'}>
                         ${candidatos.length
-                            ? '<option value="">Selecione o professor</option>' + candidatos.map(p => `<option value="${esc(p.id)}">${esc(p.nome)} · ${esc(mascaraCpf(p.cpf))}</option>`).join('')
+                            ? '<option value="">Selecione o professor</option>' + candidatos.map(p => `<option value="${esc(p.id)}">${esc(p.nome)} · ${esc(documentosProfessor(p))}</option>`).join('')
                             : '<option value="">Nenhum professor ativo disponível para vincular</option>'}
                     </select></div>
             </div>
-            ${professores.length === 0 ? '<p class="dica">Nenhum professor entrou no sistema ainda. Busque pelo CPF abaixo; o cadastro dos usuários é feito no ifsistem-auth.</p>' : ''}
+            ${professores.length === 0 ? '<p class="dica">Nenhum professor entrou no sistema ainda. Busque pelo CPF ou SIAPE abaixo; o cadastro dos usuários é feito no ifsistem-auth.</p>' : ''}
             <div class="acoes">
                 <button type="submit" class="btn" ${candidatos.length && cursoCoordSelecionado ? '' : 'disabled'}>Vincular</button>
             </div>
@@ -310,17 +316,18 @@ async function telaCoordenadores() {
 
         <form id="form-busca-prof" class="card">
             <div class="card-cab"><div>
-                <h2>Buscar professor por CPF</h2>
+                <h2>Buscar professor por CPF ou SIAPE</h2>
                 <p class="card-sub">Procura também no cadastro do ifsistem-auth, mesmo que o professor ainda não tenha entrado aqui.</p>
             </div></div>
             <div class="grade-campos">
-                <div class="campo"><label for="busca-cpf">CPF</label>
-                    <input id="busca-cpf" inputmode="numeric" placeholder="000.000.000-00" maxlength="14" value="${esc(cpfBuscaProfessor)}"></div>
+                <div class="campo"><label for="busca-doc">CPF ou SIAPE</label>
+                    <input id="busca-doc" inputmode="numeric" placeholder="CPF (000.000.000-00) ou SIAPE" maxlength="20" autocomplete="off" value="${esc(docBuscaProfessor)}">
+                    <p class="dica">Só números; CPF pode ter máscara.</p></div>
             </div>
-            ${cpfBuscaProfessor && professores.length === 0 ? '<p class="dica">Nenhum professor ativo com este CPF.</p>' : ''}
+            ${docBuscaProfessor && professores.length === 0 ? '<p class="dica">Nenhum professor ativo com este CPF ou SIAPE.</p>' : ''}
             <div class="acoes">
                 <button type="submit" class="btn">Buscar</button>
-                ${cpfBuscaProfessor ? '<button type="button" class="btn btn-sec" id="limpar-busca">Limpar busca</button>' : ''}
+                ${docBuscaProfessor ? '<button type="button" class="btn btn-sec" id="limpar-busca">Limpar busca</button>' : ''}
             </div>
         </form>`;
 
@@ -341,11 +348,11 @@ async function telaCoordenadores() {
     });
     document.getElementById('form-busca-prof').onsubmit = e => {
         e.preventDefault();
-        cpfBuscaProfessor = document.getElementById('busca-cpf').value.replace(/\D/g, '');
+        docBuscaProfessor = document.getElementById('busca-doc').value.replace(/\D/g, '');
         telaCoordenadores().catch(erro);
     };
     const limpar = document.getElementById('limpar-busca');
-    if (limpar) limpar.onclick = () => { cpfBuscaProfessor = ''; telaCoordenadores().catch(erro); };
+    if (limpar) limpar.onclick = () => { docBuscaProfessor = ''; telaCoordenadores().catch(erro); };
     document.getElementById('form-coord').onsubmit = e => {
         e.preventDefault();
         const botao = e.target.querySelector('[type=submit]');
