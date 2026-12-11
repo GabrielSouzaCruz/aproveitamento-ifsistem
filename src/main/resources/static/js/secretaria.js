@@ -292,13 +292,11 @@ function documentosProfessor(p) {
 /** ?documento= : o backend decide pelo formato (11 digitos com CPF valido = CPF; outro numero = SIAPE). */
 function buscarProfessores(signal) {
     const url = '/professores' + (docBuscaProfessor ? '?documento=' + encodeURIComponent(docBuscaProfessor) : '');
-    return http(url, signal ? { signal } : {});
+    return http(url, Object.assign({ msgServidor: true }, signal ? { signal } : {}));
 }
 
-async function telaCoordenadores() {
-    titulo('Coordenadores');
-    app.innerHTML = '<p class="muted carregando">Carregando</p>';
-    // Cursos (do cache), professores e, se ja havia um curso escolhido, os coordenadores dele: tudo em paralelo.
+/** Carga inicial da tela: cursos (do cache), professores e os coordenadores do curso escolhido, em paralelo. */
+async function carregarCoordenadores() {
     const lembrado = cursoCoordSelecionado;
     const [cursos, professores, doLembrado] = await Promise.all([
         cursosEmCache(),
@@ -307,11 +305,34 @@ async function telaCoordenadores() {
             : Promise.resolve(null)
     ]);
     if (!cursos.some(c => c.id === cursoCoordSelecionado)) cursoCoordSelecionado = cursos.length ? cursos[0].id : '';
-    const est = {
-        professores,
-        coordenadores: cursoCoordSelecionado === lembrado && doLembrado ? doLembrado
-            : cursoCoordSelecionado ? await http(`/cursos/${cursoCoordSelecionado}/coordenadores`) : []
+    return {
+        cursos,
+        est: {
+            professores,
+            coordenadores: cursoCoordSelecionado === lembrado && doLembrado ? doLembrado
+                : cursoCoordSelecionado ? await http(`/cursos/${cursoCoordSelecionado}/coordenadores`) : [],
+            erroBusca: ''
+        }
     };
+}
+
+async function telaCoordenadores() {
+    titulo('Coordenadores');
+    app.innerHTML = '<p class="muted carregando">Carregando</p>';
+    // A tela sempre abre com a lista local: a busca (que consulta o auth) so roda quando o usuario pede.
+    docBuscaProfessor = '';
+    let carga;
+    try {
+        carga = await carregarCoordenadores();
+    } catch (e) {
+        if (cancelado(e)) throw e;
+        // Nunca deixar "Carregando" sem fim: mostra o erro e deixa tentar de novo.
+        app.innerHTML = `<p class="erro-carga" role="alert">${esc(e instanceof ErroApi ? e.message : 'Falha de comunicação com o servidor.')}</p>
+            <p><button type="button" class="btn btn-sec" id="recarregar-coord">Tentar novamente</button></p>`;
+        document.getElementById('recarregar-coord').onclick = () => telaCoordenadores();
+        return;
+    }
+    const { cursos, est } = carga;
 
     app.innerHTML = `
         ${hero('Coordenadores', 'Defina quais professores coordenam cada curso e podem decidir as solicitações.')}
@@ -379,10 +400,26 @@ async function telaCoordenadores() {
                             : '<option value="">Nenhum professor ativo disponível para vincular</option>'}
                     </select></div>
             </div>
-            ${est.professores.length === 0 ? '<p class="dica">Nenhum professor entrou no sistema ainda. Busque pelo CPF ou SIAPE abaixo; o cadastro dos usuários é feito no IF Conect.</p>' : ''}
+            ${est.professores.length === 0 && !docBuscaProfessor ? '<p class="dica">Nenhum professor entrou no sistema ainda. Busque pelo CPF ou SIAPE abaixo; o cadastro dos usuários é feito no IF Conect.</p>' : ''}
             <div class="acoes">
                 <button type="submit" class="btn" ${habilitado ? '' : 'disabled'}>Vincular</button>
             </div>`);
+    };
+    /** Resultado da busca: erro do backend, "nenhum encontrado" ou os professores achados com o botao de vincular. */
+    const resultadoBusca = () => {
+        if (est.erroBusca)
+            return `<p class="erro-busca" role="alert">${esc(est.erroBusca)}</p>`;
+        if (!docBuscaProfessor)
+            return '';
+        if (est.professores.length === 0)
+            return '<p class="dica">Nenhum professor encontrado para esse CPF/SIAPE.</p>';
+        const vinculados = new Set(est.coordenadores.map(c => c.professorId));
+        return `<div class="tabela-wrap"><table class="responsiva"><tbody>${est.professores.map(p => `<tr>
+                <td class="celula-nome" data-rotulo="Professor"><strong>${esc(p.nome)}</strong><span class="sub">${esc(documentosProfessor(p))}</span></td>
+                <td class="celula-acoes">${vinculados.has(p.id)
+                    ? '<span class="sub">Já coordena este curso</span>'
+                    : `<button type="button" class="btn btn-mini" data-vincular="${esc(p.id)}" ${cursoCoordSelecionado ? '' : 'disabled'}>Vincular ao curso</button>`}</td>
+            </tr>`).join('')}</tbody></table></div>`;
     };
     const desenharBusca = () => {
         preencher(formBusca, `
@@ -395,7 +432,7 @@ async function telaCoordenadores() {
                     <input id="busca-doc" inputmode="numeric" placeholder="CPF (000.000.000-00) ou SIAPE" maxlength="20" autocomplete="off" value="${esc(docBuscaProfessor)}">
                     <p class="dica">Digite só números. O CPF pode ter pontos e traço.</p></div>
             </div>
-            ${docBuscaProfessor && est.professores.length === 0 ? '<p class="dica">Nenhum professor ativo com este CPF ou SIAPE.</p>' : ''}
+            <div id="busca-resultado" aria-live="polite">${resultadoBusca()}</div>
             <div class="acoes">
                 <button type="submit" class="btn">Buscar</button>
                 ${docBuscaProfessor ? '<button type="button" class="btn btn-sec" id="limpar-busca">Limpar busca</button>' : ''}
@@ -444,7 +481,8 @@ async function telaCoordenadores() {
                 desenharFormCoord();
             }, 'Professor desvinculado do curso.');
     };
-    // Busca de professor: so /professores e buscado de novo; cursos e coordenadores ficam.
+    // Busca de professor: so /professores e buscado de novo; cursos e coordenadores ficam. So uma nova busca
+    // (ou sair da tela, via controleDaTela) cancela a busca em andamento; o botao sempre e liberado (finally).
     let controleBusca = null;
     const buscar = async () => {
         if (controleBusca) controleBusca.abort();
@@ -453,16 +491,33 @@ async function telaCoordenadores() {
         ocupar(botao);
         try {
             const lista = await buscarProfessores(meu.signal);
-            if (meu.signal.aborted) return;
+            if (meu.signal.aborted) return; // substituida por outra busca (ou a tela foi trocada)
             est.professores = lista;
+            est.erroBusca = '';
         } catch (e) {
-            erro(e);
-            if (botao.isConnected) ocupar(botao, false);
-            return;
+            if (cancelado(e)) return;
+            est.erroBusca = e instanceof ErroApi ? e.message : 'Falha de comunicação com o servidor.';
+        } finally {
+            // Libera o botao, a nao ser que outra busca ja tenha assumido (ela cuida do proprio spinner).
+            if (controleBusca === meu && botao.isConnected) ocupar(botao, false);
         }
+        if (!formBusca.isConnected) return;
         desenharCoordenadores();
         desenharFormCoord();
         desenharBusca();
+    };
+    /** Vincula ao curso selecionado um professor (do formulario ou do resultado da busca). */
+    const vincular = (botao, professorId) => {
+        const curso = cursoCoordSelecionado;
+        return escrever(botao, () => http(`/cursos/${curso}/coordenadores`,
+                { method: 'POST', json: { professorId }, ctx: 'coordenador' }),
+            c => {
+                if (!tbody.isConnected || curso !== cursoCoordSelecionado) return;
+                est.coordenadores = est.coordenadores.concat(c);
+                desenharCoordenadores();
+                desenharFormCoord();
+                desenharBusca();
+            }, 'Professor vinculado ao curso.');
     };
     formBusca.onsubmit = e => {
         e.preventDefault();
@@ -470,20 +525,16 @@ async function telaCoordenadores() {
         buscar();
     };
     formBusca.onclick = e => {
-        if (!e.target.closest('#limpar-busca')) return;
-        docBuscaProfessor = '';
-        buscar();
+        if (e.target.closest('#limpar-busca')) {
+            docBuscaProfessor = '';
+            buscar();
+            return;
+        }
+        const b = e.target.closest('[data-vincular]');
+        if (b) vincular(b, b.dataset.vincular);
     };
     formCoord.onsubmit = e => {
         e.preventDefault();
-        const curso = cursoCoordSelecionado;
-        escrever(formCoord.querySelector('[type=submit]'), () => http(`/cursos/${curso}/coordenadores`,
-                { method: 'POST', json: { professorId: document.getElementById('sel-prof').value }, ctx: 'coordenador' }),
-            c => {
-                if (!tbody.isConnected || curso !== cursoCoordSelecionado) return;
-                est.coordenadores = est.coordenadores.concat(c);
-                desenharCoordenadores();
-                desenharFormCoord();
-            }, 'Professor vinculado ao curso.');
+        vincular(formCoord.querySelector('[type=submit]'), document.getElementById('sel-prof').value);
     };
 }

@@ -224,4 +224,26 @@ class SegurancaSsoTest {
                         .header("Authorization", bearer(UUID.randomUUID(), Perfil.SERVIDOR, cpfAleatorio())))
                 .andExpect(status().isBadGateway());
     }
+
+    @Test
+    void buscaSemResultadoDevolve200ComListaVazia() throws Exception {
+        when(authClient.buscarProfessores(anyString(), any(), anyString())).thenReturn(List.of());
+        String servidor = bearer(UUID.randomUUID(), Perfil.SERVIDOR, cpfAleatorio());
+
+        mvc.perform(get("/professores").param("cpf", cpfAleatorio()).header("Authorization", servidor))
+                .andExpect(status().isOk()).andExpect(content().json("[]"));
+        mvc.perform(get("/professores").param("siape", siapeAleatorio()).header("Authorization", servidor))
+                .andExpect(status().isOk()).andExpect(content().json("[]"));
+    }
+
+    @Test
+    void timeoutDoAuthDevolve504ComAMensagemNoCorpo() throws Exception {
+        when(authClient.buscarProfessores(anyString(), any(), anyString())).thenThrow(
+                new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, "O IF Conect demorou para responder. Tente novamente."));
+
+        mvc.perform(get("/professores").param("siape", siapeAleatorio())
+                        .header("Authorization", bearer(UUID.randomUUID(), Perfil.SERVIDOR, cpfAleatorio())))
+                .andExpect(status().isGatewayTimeout())
+                .andExpect(jsonPath("$.mensagem").value("O IF Conect demorou para responder. Tente novamente."));
+    }
 }

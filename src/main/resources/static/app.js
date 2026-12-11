@@ -209,7 +209,9 @@ async function http(caminho, opcoes = {}) {
     if (!resp.ok) {
         if (resp.status === 401) { entrar(); throw new ErroApi(401, mensagemAmigavel(401)); }
         const corpoErro = await resp.json().catch(() => null);
-        throw new ErroApi(resp.status, mensagemAmigavel(resp.status, opcoes.ctx || (opcoes.acao ? 'acao' : undefined)), corpoErro);
+        // `msgServidor`: a mensagem do backend ({mensagem}) vale mais que o texto generico do status.
+        const doServidor = opcoes.msgServidor && corpoErro && typeof corpoErro.mensagem === 'string' && corpoErro.mensagem;
+        throw new ErroApi(resp.status, doServidor || mensagemAmigavel(resp.status, opcoes.ctx || (opcoes.acao ? 'acao' : undefined)), corpoErro);
     }
     if (opcoes.blob) return resp.blob();
     const texto = await resp.text();

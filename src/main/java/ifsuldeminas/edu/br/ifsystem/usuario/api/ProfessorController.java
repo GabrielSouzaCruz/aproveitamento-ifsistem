@@ -10,8 +10,10 @@ import ifsuldeminas.edu.br.ifsystem.usuario.service.AuthClient;
 import ifsuldeminas.edu.br.ifsystem.usuario.service.AuthClient.Documento;
 import ifsuldeminas.edu.br.ifsystem.usuario.service.UsuarioLocalService;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -19,8 +21,11 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /** Professores para a tela de coordenadores (somente SERVIDOR). A gestao dos usuarios e no ifsistem-auth. */
@@ -68,13 +73,22 @@ public class ProfessorController {
         Busca busca = busca(cpf, siape, documento);
         Stream<Usuario> ativos = usuarios.findByPerfilAndStatusOrderByNome(Perfil.PROFESSOR, StatusUsuario.ATIVO).stream();
         if (busca != null) {
-            auth.buscarProfessores(jwt.getTokenValue(), busca.tipo(), busca.valor()).stream()
-                    .filter(p -> p.perfil() == Perfil.PROFESSOR)
-                    .forEach(p -> locais.gravar(p.id(), p.nome(), p.cpf(), p.matricula(), Perfil.PROFESSOR, p.ativo()));
+            List<AuthClient.UsuarioAuth> doAuth = auth.buscarProfessores(jwt.getTokenValue(), busca.tipo(), busca.valor())
+                    .stream().filter(p -> p.perfil() == Perfil.PROFESSOR).toList();
+            doAuth.forEach(p -> locais.gravar(p.id(), p.nome(), p.cpf(), p.matricula(), Perfil.PROFESSOR, p.ativo()));
+            Set<UUID> retornados = doAuth.stream().map(AuthClient.UsuarioAuth::id).collect(Collectors.toSet());
+            // O que o auth devolveu (ja filtrado la) ou o que bate com o documento; nada achado = 200 com lista vazia.
+            Predicate<Usuario> local = busca.filtroLocal();
             ativos = usuarios.findByPerfilAndStatusOrderByNome(Perfil.PROFESSOR, StatusUsuario.ATIVO).stream()
-                    .filter(busca.filtroLocal());
+                    .filter(u -> retornados.contains(u.getId()) || local.test(u));
         }
         return ativos.map(ProfessorResposta::de).toList();
+    }
+
+    /** Leva a mensagem do erro (ex.: "O IF Conect demorou...") ao front, que a mostra como esta. */
+    @ExceptionHandler(ResponseStatusException.class)
+    ResponseEntity<Map<String, String>> erro(ResponseStatusException e) {
+        return ResponseEntity.status(e.getStatusCode()).body(Map.of("mensagem", String.valueOf(e.getReason())));
     }
 
     /** Null sem busca. {@code documento}: 11 digitos com CPF valido e CPF; qualquer outro numero e SIAPE. */
